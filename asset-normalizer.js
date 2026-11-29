@@ -759,12 +759,76 @@ window.mphGetRegisterQueue = function () {
 window.mphQueueRegisterChange = function (op) {
     if (!op || !op.op) return false;
     var q = window.mphGetRegisterQueue();
-    op.at = new Date().toISOString();
+    op.at = op.at || new Date().toISOString();
+    op.opId = op.opId || _locOpId();   // so other computers can tell whether it has been applied yet
     q.push(op);
     if (q.length > LOC_REG_QUEUE_MAX) q = q.slice(q.length - LOC_REG_QUEUE_MAX);
     try { localStorage.setItem(LOC_REG_QUEUE_KEY, JSON.stringify(q)); return true; }
     catch (e) { return false; }
 };
+function _locOpId() { return 'op_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9); }
+function _locSaveQueue(q) { try { if (q.length) localStorage.setItem(LOC_REG_QUEUE_KEY, JSON.stringify(q)); else localStorage.removeItem(LOC_REG_QUEUE_KEY); return true; } catch (e) { return false; } }
+
+/* Sharing these changes between computers (through the Google Drive backup).
+   A Location Records change that affects the register is made on one computer, but any computer with the
+   register may be the one to apply it. So:
+   - changes not applied yet travel in the backup as data.locationRegisterOps;
+   - once a register applies a change, its id goes on data.locationRegisterOpsDone, so no computer
+     applies it a second time (an old edit is never replayed over a newer one);
+   - a computer drops from its own list the changes another computer has already applied. */
+var LOC_OPS_DONE_KEY = 'hospitalLocationRegisterOpsDone';
+var LOC_OPS_DONE_DAYS = 120;
+window.mphGetRegisterOpsDone = function () {
+    try { var d = JSON.parse(localStorage.getItem(LOC_OPS_DONE_KEY) || 'null'); if (d && typeof d === 'object' && !Array.isArray(d)) return d; } catch (e) { /* ignore */ }
+    return {};
+};
+function _locSaveDone(d) {
+    var cut = Date.now() - LOC_OPS_DONE_DAYS * 864e5, out = {};
+    Object.keys(d).forEach(function (k) { var t = Date.parse(d[k]) || 0; if (t >= cut) out[k] = d[k]; });
+    try { localStorage.setItem(LOC_OPS_DONE_KEY, JSON.stringify(out)); } catch (e) { /* ignore */ }
+    return out;
+}
+window.mphMarkRegisterOpsDone = function (ops) {
+    var d = window.mphGetRegisterOpsDone(), now = new Date().toISOString(), n = 0;
+    (ops || []).forEach(function (o) { if (o && o.opId && !d[o.opId]) { d[o.opId] = now; n++; } });
+    if (n) _locSaveDone(d);
+    return n;
+};
+/** What this computer puts in the backup: changes still waiting (from Drive and from here) and the applied ids. */
+window.mphRegisterOpsForUpload = function (cloudPending, cloudDone) {
+    var done = Object.assign({}, (cloudDone && typeof cloudDone === 'object') ? cloudDone : {}, window.mphGetRegisterOpsDone());
+    var q = window.mphGetRegisterQueue(), fixed = false;
+    q.forEach(function (o) { if (o && !o.opId) { o.opId = _locOpId(); fixed = true; } });
+    if (fixed) _locSaveQueue(q);
+    var byId = {};
+    (Array.isArray(cloudPending) ? cloudPending : []).concat(q).forEach(function (o) { if (o && o.opId && !done[o.opId]) byId[o.opId] = o; });
+    var pending = Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) { return String(a.at || '').localeCompare(String(b.at || '')); });
+    if (pending.length > LOC_REG_QUEUE_MAX) pending = pending.slice(pending.length - LOC_REG_QUEUE_MAX);
+    var cut = Date.now() - LOC_OPS_DONE_DAYS * 864e5, outDone = {};
+    Object.keys(done).forEach(function (k) { if ((Date.parse(done[k]) || 0) >= cut) outDone[k] = done[k]; });
+    return { pending: pending, done: outDone };
+};
+/** Changes arriving from Drive. Every computer learns which changes were applied (and drops those from its
+    own list). A computer with the register (forRegister) also takes the ones still waiting, to apply them.
+    Returns how many were added to this computer's list. */
+window.mphTakeIncomingRegisterOps = function (cloudPending, cloudDone, forRegister) {
+    var done = window.mphGetRegisterOpsDone(), n = 0;
+    if (cloudDone && typeof cloudDone === 'object') {
+        Object.keys(cloudDone).forEach(function (k) { if (!done[k]) { done[k] = cloudDone[k]; n++; } });
+        if (n) done = _locSaveDone(done);
+    }
+    var q = window.mphGetRegisterQueue(), before = q.length;
+    q = q.filter(function (o) { return !(o && o.opId && done[o.opId]); });
+    var added = 0;
+    if (forRegister && Array.isArray(cloudPending)) {
+        var have = {}; q.forEach(function (o) { if (o && o.opId) have[o.opId] = 1; });
+        cloudPending.forEach(function (o) { if (o && o.op && o.opId && !done[o.opId] && !have[o.opId]) { q.push(o); have[o.opId] = 1; added++; } });
+        q.sort(function (a, b) { return String(a.at || '').localeCompare(String(b.at || '')); });
+    }
+    if (added || q.length !== before) _locSaveQueue(q);
+    return added;
+};
+
 // Read and clear in one step — the caller owns the ops it takes.
 window.mphTakeRegisterQueue = function () {
     var q = window.mphGetRegisterQueue();

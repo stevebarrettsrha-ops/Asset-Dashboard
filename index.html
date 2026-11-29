@@ -13291,6 +13291,8 @@
                     locationRecords: getLocationRecords(),
                     locationTombstones: (window.mphGetLocationTombstones ? window.mphGetLocationTombstones() : null),
                     locationMoves: (window.mphGetLocationMoves ? window.mphGetLocationMoves() : null),
+                    // Location Records changes for the register: still waiting / already applied (by id)
+                    ...(window.mphRegisterOpsForUpload ? (o => ({ locationRegisterOps: o.pending, locationRegisterOpsDone: o.done }))(window.mphRegisterOpsForUpload(null, null)) : {}),
                     localUserSettings: localUserSettings,
                     localUsers: stripPlaintextPasswords(localUsers), // hashes only — never plaintext
                     form7cForms: form7cCloudPayload(), // Boarded Items (Form 7C) saved forms
@@ -13344,6 +13346,7 @@
                 // API-key fallback for other accounts reading the shared backup)
                 let cloudData = null;
                 let downloadOk = !cloudFileId;   // no remote file yet ⇒ nothing to merge, safe to create
+                _driveReadMt = cloudFileId ? await _driveModifiedTime() : '';
                 if (cloudFileId) {
                     try {
                         const dlResp = await fetchBackupMediaResponse(cloudFileId);
@@ -13381,7 +13384,7 @@
                 // Step 3: Upload merged local data to cloud
                 // Pick up location-record edits saved moments ago in another
                 // tab/frame so the upload always carries the latest state.
-                if (window.mphRefreshLocationRecords) { try { await window.mphRefreshLocationRecords(); } catch (e) {} }
+                await settleDriveBeforeUpload();
                 const backupData = buildBackupPayload();
 
                 const blob = new Blob([JSON.stringify(backupData)], { type: 'application/json' });
@@ -13467,6 +13470,8 @@
                 if (!window.mphTakeRegisterQueue || !window.mphCodeKey) return false;
                 const ops = window.mphTakeRegisterQueue();
                 if (!ops.length) return false;
+                // other computers will not apply these again (shared through the Drive backup)
+                try { if (window.mphMarkRegisterOpsDone) { window.mphMarkRegisterOpsDone(ops); dataIsDirty = true; } } catch (e) { /* ignore */ }
 
                 const assets = loadAssetsFromStorage();
                 const byKey = new Map();
@@ -14164,6 +14169,19 @@
         // A cloud copy that is empty or older can never wipe local records.
         // Returns true when the local records changed.
         function mergeLocationRecordsFromCloud(cloudDataObj) {
+            const changed = _mergeLocationRecordsFromCloud(cloudDataObj);
+            // Register changes made on Location Records on other computers (e.g. a user with Location Records only):
+            // applied here once, after the records themselves have been combined.
+            try {
+                if (cloudDataObj && window.mphTakeIncomingRegisterOps && !(window.MPHViewOnly && MPHViewOnly.on)) {
+                    if (window.mphTakeIncomingRegisterOps(cloudDataObj.locationRegisterOps, cloudDataObj.locationRegisterOpsDone, true)) {
+                        setTimeout(() => { try { drainLocationRegisterQueue(); } catch (e) { console.warn('Location Records → register', e); } }, 0);
+                    }
+                }
+            } catch (e) { console.warn('Location Records changes from other computers', e); }
+            return changed;
+        }
+        function _mergeLocationRecordsFromCloud(cloudDataObj) {
             if (!cloudDataObj) return false;
             try {
                 if (cloudDataObj.locationTombstones && window.mphMergeLocationTombstones) {
@@ -15085,6 +15103,32 @@
         // Before any upload, pull in the shared Drive copy and merge it, so we never
         // write over records other computers saved since we last synced.
         // Returns { ok: true } when it is safe to upload, or { ok: false, reason }.
+        // When the Drive backup was last saved, as this computer read it. Checked again just before
+        // uploading: if another computer saved in between, its copy is combined first so the upload
+        // never drops its changes from Drive.
+        let _driveReadMt = '';
+        async function _driveModifiedTime() {
+            if (!cloudFileId || !googleAccessToken) return '';
+            try {
+                const r = await fetch(`https://www.googleapis.com/drive/v3/files/${cloudFileId}?fields=modifiedTime&supportsAllDrives=true`, { headers: { 'Authorization': `Bearer ${googleAccessToken}` } });
+                return r.ok ? ((await r.json()).modifiedTime || '') : '';
+            } catch (e) { return ''; }
+        }
+        async function settleDriveBeforeUpload() {
+            for (let tries = 0; _driveReadMt && tries < 3; tries++) {
+                const nowMt = await _driveModifiedTime();
+                if (!nowMt || nowMt === _driveReadMt) break;
+                const again = await fetchBackupMediaResponse(cloudFileId);
+                let fresh = null;
+                if (again && again.ok) { try { fresh = JSON.parse(await again.text()); } catch (e) { fresh = null; } }
+                if (!(fresh && fresh.data && Array.isArray(fresh.data.assets))) throw new Error('The Google Drive copy changed and could not be read, so nothing was uploaded over it — try again');
+                mergeCloudIntoLocal(fresh.data);
+                _driveReadMt = nowMt;
+            }
+            // Pick up location-record edits saved moments ago in another tab/frame so the upload carries the latest state.
+            if (window.mphRefreshLocationRecords) { try { await window.mphRefreshLocationRecords(); } catch (e) {} }
+        }
+
         async function driveMergeBeforeUpload() {
             if (!cloudFileId) {
                 const savedFileId = localStorage.getItem('assetDashboardCloudFileId');
@@ -15092,6 +15136,7 @@
                 else if (typeof findExistingBackupFile === 'function') { try { await findExistingBackupFile(); } catch (e) { return { ok: false, reason: 'Could not look for the Google Drive copy (' + e.message + ')' }; } }
             }
             if (!cloudFileId) return { ok: true };          // no shared copy yet: safe to create it
+            _driveReadMt = await _driveModifiedTime();
             let resp;
             try { resp = await fetchBackupMediaResponse(cloudFileId); }
             catch (e) { return { ok: false, reason: 'Could not reach Google Drive' }; }
@@ -15118,7 +15163,7 @@
                 if (!pre.ok) { console.warn('[Drive] upload skipped:', pre.reason); if (typeof setCloudSyncing === 'function') setCloudSyncing(false); return false; }
                 // Pick up location-record edits saved moments ago in another
                 // tab/frame so the upload always carries the latest state.
-                if (window.mphRefreshLocationRecords) { try { await window.mphRefreshLocationRecords(); } catch (e) {} }
+                await settleDriveBeforeUpload();
                 const backupData = buildBackupPayload();
                 const blob = new Blob([JSON.stringify(backupData)], { type: 'application/json' });
 
@@ -15190,7 +15235,7 @@
                 if (!pre.ok) throw new Error(pre.reason);
                 // Pick up location-record edits saved moments ago in another
                 // tab/frame so the upload always carries the latest state.
-                if (window.mphRefreshLocationRecords) { try { await window.mphRefreshLocationRecords(); } catch (e) {} }
+                await settleDriveBeforeUpload();
                 const backupData = buildBackupPayload();
 
                 const jsonContent = JSON.stringify(backupData, null, 2);
