@@ -13425,6 +13425,7 @@
 
                 if (uploadResp && uploadResp.ok) {
                     uploadSucceeded = true;
+                    try { localStorage.setItem('assetDashboardLastMergedStamp', backupData.timestamp); } catch (e) { /* our own upload: nothing new to bring in */ }
                     if (window.assetSafety) window.assetSafety.afterUpload(blob);
                     lastSyncTime = new Date();
                     localStorage.setItem('assetDashboardLastSyncTime', lastSyncTime.toISOString());
@@ -14226,6 +14227,23 @@
             }
         });
 
+        function mergeAssetFields(mine, ca) {
+            const before = JSON.stringify(mine);
+            const theirsNewer = (ca._modifiedAt || 0) > (mine._modifiedAt || 0);
+            const fm = mine._fts || {}, fc = ca._fts || {}, fts = Object.assign({}, fm);
+            new Set(Object.keys(mine).concat(Object.keys(ca))).forEach(k => {
+                if (k === 'id' || k === '_fts' || k === '_modifiedAt') return;
+                const tm = fm[k] || 0, tc = fc[k] || 0;
+                const takeTheirs = (tm || tc) ? (tc > tm || (tc === tm && theirsNewer)) : theirsNewer;
+                if (!takeTheirs) return;
+                if (Object.prototype.hasOwnProperty.call(ca, k)) mine[k] = ca[k]; else delete mine[k];
+                if (tc) fts[k] = Math.max(fts[k] || 0, tc);
+            });
+            if (Object.keys(fts).length) mine._fts = fts;
+            mine._modifiedAt = Math.max(mine._modifiedAt || 0, ca._modifiedAt || 0);
+            return JSON.stringify(mine) !== before;
+        }
+
         function mergeCloudIntoLocal(cloudDataObj) {
             let dataChanged = false;
 
@@ -14254,14 +14272,11 @@
                 cloudDataObj.assets.forEach(ca => {
                     // Skip assets that have been deleted locally or from cloud
                     if (ca.id && deletedAssetIds.has(ca.id)) return;
-                    // Same asset on both sides: the more recent edit wins.
+                    // Same asset on both sides: detail by detail, the more recent change of each detail wins
+                    // (details without their own time follow the more recent copy, as before).
                     const mine = ca.id && localById.get(ca.id);
                     if (mine) {
-                        if ((ca._modifiedAt || 0) > (mine._modifiedAt || 0)) {
-                            Object.keys(mine).forEach(k => delete mine[k]);
-                            Object.assign(mine, ca);
-                            added++;
-                        }
+                        if ((ca._modifiedAt || 0) !== (mine._modifiedAt || 0) && mergeAssetFields(mine, ca)) added++;
                         return;
                     }
 
@@ -18354,8 +18369,8 @@
         // _assetBaseline holds each asset as last saved/loaded (id -> JSON without
         // the stamp); any asset that differs from it on save is stamped now.
         function _assetSig(a) {
-            const m = a._modifiedAt; delete a._modifiedAt;
-            let sig; try { sig = JSON.stringify(a); } finally { if (m !== undefined) a._modifiedAt = m; }
+            const m = a._modifiedAt, f = a._fts; delete a._modifiedAt; delete a._fts;
+            let sig; try { sig = JSON.stringify(a); } finally { if (m !== undefined) a._modifiedAt = m; if (f !== undefined) a._fts = f; }
             return sig;
         }
         function _rebuildAssetBaseline(assets) {
@@ -18370,7 +18385,19 @@
                 if (!a || !a.id) return;
                 const sig = _assetSig(a), prev = _assetBaseline.get(a.id);
                 if (!prev) { if (!a._modifiedAt && !_assetStampSkipNew) a._modifiedAt = now; }
-                else if (prev.sig !== sig && (a._modifiedAt || 0) === prev.at) a._modifiedAt = now;
+                else if (prev.sig !== sig && (a._modifiedAt || 0) === prev.at && !_assetStampSkipNew) {
+                    a._modifiedAt = now;
+                    // which details changed: those keep their own time, so another computer's change to a
+                    // different detail of the same asset is not lost when the two copies are combined
+                    try {
+                        const old = JSON.parse(prev.sig), fts = Object.assign({}, a._fts);
+                        new Set(Object.keys(old).concat(Object.keys(a))).forEach(k => {
+                            if (k === '_modifiedAt' || k === '_fts') return;
+                            if (JSON.stringify(old[k]) !== JSON.stringify(a[k])) fts[k] = now;
+                        });
+                        a._fts = fts;
+                    } catch (e) { /* the record time still marks the change */ }
+                }
                 next.set(a.id, { sig, at: a._modifiedAt || 0 });
             });
             _assetBaseline = next;
@@ -38459,8 +38486,10 @@
                     }
                     var backup = await resp.json();
                     if (!backup || !backup.data || !Array.isArray(backup.data.assets)) throw new Error('The Google Drive copy could not be read');
-                    if (!o.quiet || hasNews(backup.data)) {
+                    const lastMerged = localStorage.getItem('assetDashboardLastMergedStamp') || '';
+                    if (!o.quiet || hasNews(backup.data) || (backup.timestamp && backup.timestamp !== lastMerged)) {
                         await combineBackupIntoLocal(backup, 'daily');
+                        try { if (backup.timestamp) localStorage.setItem('assetDashboardLastMergedStamp', backup.timestamp); } catch (e) { /* ignore */ }
                         if (o.quiet) console.log('[Sync] brought in changes from Google Drive');
                     }
                     // The other way: assets (or edits) on this computer that never reached Drive,
