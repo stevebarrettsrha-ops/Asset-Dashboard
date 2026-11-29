@@ -371,7 +371,12 @@
       if (!rec.id) rec.id = util.uid(ID_PREFIX[coll] || 'REC');
       const idx = arr.findIndex(r => r.id === rec.id);
       if (idx >= 0) {
-        const merged = Object.assign(arr[idx], rec, { updatedAt: now, updatedBy: Proc.auth.userName() });
+        const cur = arr[idx], fts = Object.assign({}, cur._fts);
+        Object.keys(rec).forEach(k => {
+          if (k === 'id' || k === '_fts' || k === 'updatedAt' || k === 'updatedBy') return;
+          if (rec[k] !== cur[k] && JSON.stringify(rec[k]) !== JSON.stringify(cur[k])) fts[k] = now;
+        });
+        const merged = Object.assign(cur, rec, { updatedAt: now, updatedBy: Proc.auth.userName(), _fts: fts });
         delete merged._deleted;
         rec = merged;
       } else {
@@ -496,6 +501,27 @@
   try { channel = new BroadcastChannel('procurementData'); } catch (e) { channel = null; }
 
   /** Merge `incoming` (an already-migrated dataset) into `target`. Returns the number of changes. */
+  /** Combine two copies of the same record detail by detail: for each detail the copy that changed it
+      last wins (field times in _fts); details without times follow the newer copy, as before.
+      Returns true when this computer's copy changed. */
+  function mergeFields(mine, r) {
+    const before = JSON.stringify(mine);
+    const rNewer = (r.updatedAt || 0) > (mine.updatedAt || 0);
+    const fm = mine._fts || {}, fr = r._fts || {}, fts = Object.assign({}, fm);
+    const keys = new Set(Object.keys(mine).concat(Object.keys(r)));
+    keys.forEach(k => {
+      if (k === 'id' || k === '_fts' || k === 'updatedAt' || k === 'updatedBy') return;
+      const tm = fm[k] || 0, tr = fr[k] || 0;
+      const takeTheirs = (tm || tr) ? (tr > tm || (tr === tm && rNewer)) : rNewer;
+      if (!takeTheirs) return;
+      if (Object.prototype.hasOwnProperty.call(r, k)) mine[k] = r[k]; else delete mine[k];
+      if (tr) fts[k] = Math.max(fts[k] || 0, tr);
+    });
+    Object.keys(fr).forEach(k => { if ((fr[k] || 0) > (fts[k] || 0) && !Object.prototype.hasOwnProperty.call(mine, k) && !Object.prototype.hasOwnProperty.call(r, k)) fts[k] = fr[k]; });
+    if (Object.keys(fts).length) mine._fts = fts;
+    if (rNewer) { mine.updatedAt = r.updatedAt; if (r.updatedBy) mine.updatedBy = r.updatedBy; }
+    return JSON.stringify(mine) !== before;
+  }
   function mergeInto(target, incoming) {
     let changed = 0;
     target.tombstones = target.tombstones || {};
@@ -508,7 +534,7 @@
         if (tomb[r.id] && tomb[r.id] >= (r.updatedAt || 0)) return;
         const mine = byId.get(r.id);
         if (!mine) { local.push(r); byId.set(r.id, r); changed++; }
-        else if ((r.updatedAt || 0) > (mine.updatedAt || 0)) { Object.keys(mine).forEach(k => delete mine[k]); Object.assign(mine, r); changed++; }
+        else if ((r.updatedAt || 0) !== (mine.updatedAt || 0) && mergeFields(mine, r)) changed++;
       });
       const theirTomb = (incoming.tombstones || {})[c] || {};
       Object.keys(theirTomb).forEach(id => {
@@ -1260,6 +1286,7 @@
           avg = on > 0 ? util.round2(((Math.max(before, 0) * avg) + q * cost) / Math.max(on, q)) : cost;
           if (m.type === 'Receipt') { lastReceived = m.date || lastReceived; lastCost = cost; }
         }
+        else if (q > 0 && m.type === 'Adjustment' && !avg && util.num(m.unitCost) > 0) avg = util.num(m.unitCost);   // a count that brought stock in at a cost
         if (q > 0 && (m.batchNo || m.expiryDate)) {
           const b = batches.find(x => (x.batchNo || '') === (m.batchNo || '') && (x.expiryDate || '') === (m.expiryDate || ''));
           if (b) b.qty = util.round2(b.qty + q); else batches.push({ batchNo: m.batchNo || '', expiryDate: m.expiryDate || '', qty: q, receivedDate: m.date || '' });
@@ -1280,6 +1307,41 @@
         if (lastCost && !item.lastCost) patch.lastCost = lastCost;
         store.upsert('stockItems', patch, { silent: true }); fixed++;
       }
+    });
+    return fixed;
+  };
+  /** Two computers that had not synced can give out the same next number (item code, issue voucher,
+      count, requisition) to different records. After a sync the earliest record keeps the number and the
+      later one gets the next free number (its old number is kept in renumberedFrom). Nothing is lost. */
+  const NUMBERED = [
+    { coll: 'stockItems', field: 'code', re: /^STK-(\d+)$/, counter: 'itm', fmt: n => 'STK-' + String(n).padStart(4, '0') },
+    { coll: 'stockItems', field: 'code', re: /^DST-(\d+)$/, counter: 'dst', fmt: n => 'DST-' + String(n).padStart(3, '0') },
+    { coll: 'stockIssues', field: 'number', re: /^SIV-(\d+)$/, counter: 'siv', fmt: n => 'SIV-' + String(n).padStart(4, '0') },
+    { coll: 'stockCounts', field: 'number', re: /^CNT-(\d+)$/, counter: 'cnt', fmt: n => 'CNT-' + String(n).padStart(4, '0') },
+    { coll: 'requisitions', field: 'number', re: /^REQ-(\d+)$/, counter: 'req', fmt: n => 'REQ-' + n }
+  ];
+  domain.fixDuplicateNumbers = function () {
+    let fixed = 0;
+    NUMBERED.forEach(spec => {
+      const recs = store.list(spec.coll).filter(r => spec.re.test(String(r[spec.field] || '')));
+      if (!recs.length) return;
+      const groups = new Map();
+      recs.forEach(r => { const k = r[spec.field]; (groups.get(k) || groups.set(k, []).get(k)).push(r); });
+      const used = new Set(recs.map(r => r[spec.field]));
+      const counters = store.db.settings.counters = store.db.settings.counters || {};
+      counters[spec.counter] = Math.max(counters[spec.counter] || 0, ...recs.map(r => parseInt(spec.re.exec(r[spec.field])[1], 10)));
+      groups.forEach((list, num) => {
+        if (list.length < 2) return;
+        list.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id)));
+        list.slice(1).forEach(r => {
+          let nn; do { nn = spec.fmt(store.next(spec.counter)); } while (used.has(nn));
+          used.add(nn);
+          store.upsert(spec.coll, { id: r.id, [spec.field]: nn, renumberedFrom: num }, { silent: true });
+          if (spec.coll === 'stockItems') store.filter('stockMoves', m => m.itemId === r.id && m.itemCode !== nn).forEach(m => store.upsert('stockMoves', { id: m.id, itemCode: nn }, { silent: true }));
+          try { Proc.audit('Renumbered', num + ' was used on two computers — ' + (r.name || r.title || r.department || r.id) + ' is now ' + nn, r.id); } catch (e) { /* audit not ready */ }
+          fixed++;
+        });
+      });
     });
     return fixed;
   };
@@ -2203,7 +2265,11 @@
           sync.seen[f.id] = f.modifiedTime;
         }
         await applySeeds();
-        if (sync.merged) { try { if (domain.rebuildBalances()) store.save(); } catch (e) { console.warn('[Proc sync] balances', e); } sync.afterIncoming(sync.merged); }
+        if (sync.merged) {
+          try { if (domain.rebuildBalances()) store.save(); } catch (e) { console.warn('[Proc sync] balances', e); }
+          try { if (domain.fixDuplicateNumbers()) store.save(); } catch (e) { console.warn('[Proc sync] numbers', e); }
+          sync.afterIncoming(sync.merged);
+        }
         if (VIEW_ONLY) { sync.lastSync = Date.now(); sync.setState('on'); return; }   // view only: read, never upload
         // Each unit's records go back to its own folder.
         const blobs = {};
