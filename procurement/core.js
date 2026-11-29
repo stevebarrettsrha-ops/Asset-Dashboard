@@ -2239,8 +2239,9 @@
       return (await r.json()).id;
     },
     async run() {
-      if (sync.busy) return;
-      if (!sync.token()) { sync.setState('off'); return; }
+      // A sync asked for while one is running (e.g. a save made mid-sync) runs straight after it, and the caller waits for that.
+      if (sync.busy) { sync.again = true; return new Promise(res => (sync.waiters = sync.waiters || []).push(res)); }
+      if (!sync.token()) { sync.setState('off'); sync.again = false; sync.flushWaiters(); return; }
       sync.busy = true; sync.setState('busy'); sync.startedAt = Date.now();
       try {
         sync.seen = sync.seen || {}; sync.fileIds = sync.fileIds || {}; sync.merged = 0;
@@ -2254,6 +2255,8 @@
           found.forEach(f => sources.push(f));
         }
         (await sync.filesNamed(GDRIVE.FOLDER_ID, GDRIVE.LEGACY_FILE)).forEach(f => sources.push(f));
+        sync.readMt = {};
+        sources.forEach(f => { sync.readMt[f.id] = f.modifiedTime; });
         for (const f of sources) {
           if (sync.seen[f.id] && sync.seen[f.id] === f.modifiedTime) continue;
           const text = await (await sync.api('https://www.googleapis.com/drive/v3/files/' + f.id + '?alt=media')).text();
@@ -2265,16 +2268,34 @@
           sync.seen[f.id] = f.modifiedTime;
         }
         await applySeeds();
-        if (sync.merged) {
+        const settle = n => {
+          if (!n) return;
           try { if (domain.rebuildBalances()) store.save(); } catch (e) { console.warn('[Proc sync] balances', e); }
           try { if (domain.fixDuplicateNumbers()) store.save(); } catch (e) { console.warn('[Proc sync] numbers', e); }
-          sync.afterIncoming(sync.merged);
-        }
+          sync.afterIncoming(n);
+        };
+        settle(sync.merged);
         if (VIEW_ONLY) { sync.lastSync = Date.now(); sync.setState('on'); return; }   // view only: read, never upload
         // Each unit's records go back to its own folder.
         const blobs = {};
+        const hadLocal = sync.pending() > 0;
+        const blobOf = u => new Blob([JSON.stringify({ version: '2.0', type: 'procurement', unit: u, timestamp: new Date().toISOString(), data: unitData(u) })], { type: 'application/json' });
         for (const u of Object.keys(GDRIVE.UNITS)) {
-          blobs[u] = new Blob([JSON.stringify({ version: '2.0', type: 'procurement', unit: u, timestamp: new Date().toISOString(), data: unitData(u) })], { type: 'application/json' });
+          blobs[u] = blobOf(u);
+          // Another computer may have saved this file since we read it (a few seconds ago). Writing now would
+          // drop its changes from Drive, so bring them in first, then upload.
+          for (let tries = 0; tries < 3 && sync.fileIds[u] && sync.readMt[sync.fileIds[u]]; tries++) {
+            const id = sync.fileIds[u];
+            const meta = await (await sync.api('https://www.googleapis.com/drive/v3/files/' + id + '?fields=modifiedTime&supportsAllDrives=true')).json();
+            if (!meta.modifiedTime || meta.modifiedTime === sync.readMt[id]) break;
+            const text = await (await sync.api('https://www.googleapis.com/drive/v3/files/' + id + '?alt=media')).text();
+            let cloud = null; try { cloud = JSON.parse(text); } catch (e) { cloud = null; }
+            if (!cloud || typeof cloud !== 'object') throw new Error('The Google Drive copy could not be read, so nothing was uploaded over it');
+            const n = store.merge(cloud) || 0;
+            sync.readMt[id] = meta.modifiedTime; sync.merged = (sync.merged || 0) + n;
+            settle(n);
+            blobs[u] = blobOf(u);
+          }
           sync.fileIds[u] = await sync.upload(sync.fileIds[u], folders[u], GDRIVE.UNITS[u].file, blobs[u]);
           delete sync.seen[sync.fileIds[u]];   // our own upload: no need to read it back, but the next change elsewhere will be
         }
@@ -2284,6 +2305,9 @@
         for (const d of store.list('documents').filter(x => !x.driveFileId && !x.seedFile).slice(0, 5)) await sync.uploadDoc(d).catch(() => {});
         sync.lastSync = Date.now(); sync.setState('on');
         try { if (Number(localStorage.getItem(PENDING_KEY) || 0) <= sync.startedAt) localStorage.removeItem(PENDING_KEY); } catch (e) { /* ignore */ }
+        // Our new changes just went up: look again shortly, in case another computer saved over the file at the same moment
+        // (its copy is then combined with ours and uploaded again — nothing is lost).
+        if (hadLocal && !sync.followUp) sync.followUp = setTimeout(() => { sync.followUp = null; sync.run(); }, 4000);
         sync.renderPending();
         // First sync on a computer: keep a copy of the website's built-in data files in Drive.
         if (window.MPHBuiltInDrive && !MPHBuiltInDrive.status().complete) MPHBuiltInDrive.run().catch(e => console.warn('[Built-in data → Drive]', e.message));
@@ -2303,8 +2327,12 @@
         console.warn('[Proc sync]', e.message); sync.lastError = e.message; sync.setState(sync.token() ? 'err' : 'off');
         if (/could not be read/.test(e.message) && !sync.warnedUnreadable) { sync.warnedUnreadable = true; ui.toast(e.message + '. Your records are safe on this computer; ask the administrator to check the file in Google Drive.', 'error', 12000); }
       }
-      finally { sync.busy = false; }
+      finally {
+        sync.busy = false;
+        if (sync.again && sync.state === 'on') { sync.again = false; sync.run(); } else { sync.again = false; sync.flushWaiters(); }
+      }
     },
+    flushWaiters() { const w = sync.waiters || []; sync.waiters = []; w.forEach(f => { try { f(); } catch (e) { /* ignore */ } }); },
     /** Once a day: each unit's records into its own Backups folder, and every unit together into
         Operations/Whole-hospital Backups. Copies older than 60 days are removed. */
     async dailySnapshot(blobs, folders) {
