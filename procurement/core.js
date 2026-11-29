@@ -330,6 +330,8 @@
   const VIEW_ONLY = !!(window.MPHViewOnly && window.MPHViewOnly.on);
   Proc.viewOnly = VIEW_ONLY;
   const VO_FREE = { notifications: 1, audit: 1 };
+  /** A change made on this computer is waiting for Google Drive until an upload started after it finishes. */
+  function markPending() { try { localStorage.setItem('procSyncPending', String(Date.now())); } catch (e) { /* ignore */ } }
   function viewOnlyGuard(coll) {
     if (!VIEW_ONLY || VO_FREE[coll]) return;
     const ev = window.event;
@@ -362,7 +364,7 @@
     filter(coll, pred) { return store.list(coll).filter(pred); },
     upsert(coll, rec, opts) {
       opts = opts || {};
-      viewOnlyGuard(coll);
+      viewOnlyGuard(coll); markPending();
       if (!store.db[coll]) store.db[coll] = [];
       const arr = store.db[coll];
       const now = Date.now();
@@ -384,7 +386,7 @@
       return rec;
     },
     remove(coll, id) {
-      viewOnlyGuard(coll);
+      viewOnlyGuard(coll); markPending();
       const arr = store.db[coll] || [];
       const idx = arr.findIndex(r => r.id === id);
       if (idx < 0) return;
@@ -395,6 +397,7 @@
     },
     settings() { return store.db.settings; },
     saveSettings(patch) {
+      markPending();
       Object.assign(store.db.settings, patch || {});
       store.db.settings.updatedAt = Date.now();
       store.save();
@@ -1238,6 +1241,48 @@
     store.upsert('stockItems', patch, opts.silent ? { silent: true } : undefined);
     return rec;
   };
+  /** Work out each item's balance, average cost and batches again from all of its stock movements
+      (the movements are the record; the figures on the item are a summary of them). Used after a sync:
+      when two computers post to the same item, both movements arrive and neither is lost from the
+      balance. Items without movements are left as they are. Returns how many items were corrected. */
+  domain.rebuildBalances = function () {
+    const byItem = new Map();
+    store.list('stockMoves').forEach(m => { if (!m || !m.itemId) return; (byItem.get(m.itemId) || byItem.set(m.itemId, []).get(m.itemId)).push(m); });
+    let fixed = 0;
+    byItem.forEach((moves, itemId) => {
+      const item = store.get('stockItems', itemId); if (!item) return;
+      moves.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id)));
+      let on = 0, avg = 0, batches = [], lastReceived = '', lastIssued = '', lastCost = 0;
+      moves.forEach(m => {
+        const q = util.num(m.qty), before = on; on = util.round2(on + q);
+        if (q > 0 && (m.type === 'Receipt' || m.type === 'Opening')) {
+          const cost = util.num(m.unitCost);
+          avg = on > 0 ? util.round2(((Math.max(before, 0) * avg) + q * cost) / Math.max(on, q)) : cost;
+          if (m.type === 'Receipt') { lastReceived = m.date || lastReceived; lastCost = cost; }
+        }
+        if (q > 0 && (m.batchNo || m.expiryDate)) {
+          const b = batches.find(x => (x.batchNo || '') === (m.batchNo || '') && (x.expiryDate || '') === (m.expiryDate || ''));
+          if (b) b.qty = util.round2(b.qty + q); else batches.push({ batchNo: m.batchNo || '', expiryDate: m.expiryDate || '', qty: q, receivedDate: m.date || '' });
+        } else if (q < 0) {
+          // the batches this movement actually used, as recorded; otherwise earliest expiry first
+          let need = -q;
+          (Array.isArray(m.batches) ? m.batches : []).forEach(u => { const b = batches.find(x => (x.batchNo || '') === (u.batchNo || '') && (x.expiryDate || '') === (u.expiryDate || '')); if (b && need > 0) { const t = Math.min(b.qty, util.num(u.qty), need); b.qty = util.round2(b.qty - t); need = util.round2(need - t); } });
+          if (need > 0 && !Array.isArray(m.batches)) batches.slice().sort((a, b) => (a.expiryDate || '9999').localeCompare(b.expiryDate || '9999')).forEach(b => { if (need <= 0) return; const t = Math.min(b.qty, need); b.qty = util.round2(b.qty - t); need = util.round2(need - t); });
+          batches = batches.filter(b => b.qty > 0);
+          if (m.type === 'Issue') lastIssued = m.date || lastIssued;
+        }
+      });
+      const sameBatches = JSON.stringify((item.batches || []).map(b => [b.batchNo || '', b.expiryDate || '', util.round2(b.qty)]).sort()) === JSON.stringify(batches.map(b => [b.batchNo, b.expiryDate, b.qty]).sort());
+      if (Math.abs(util.num(item.onHand) - on) > 1e-6 || !sameBatches || (Math.abs(util.num(item.avgCost) - avg) > 0.01 && avg > 0)) {
+        const patch = { id: itemId, onHand: on, avgCost: avg || util.num(item.avgCost), value: util.round2(on * (avg || util.num(item.avgCost))), batches };
+        if (lastReceived && lastReceived > (item.lastReceived || '')) patch.lastReceived = lastReceived;
+        if (lastIssued && lastIssued > (item.lastIssued || '')) patch.lastIssued = lastIssued;
+        if (lastCost && !item.lastCost) patch.lastCost = lastCost;
+        store.upsert('stockItems', patch, { silent: true }); fixed++;
+      }
+    });
+    return fixed;
+  };
   domain.stockState = function (item) {
     const on = util.num(item.onHand);
     if (on <= 0) return { label: 'Out of stock', tone: 'danger' };
@@ -2044,6 +2089,7 @@
     return n;
   }
 
+  const PENDING_KEY = 'procSyncPending';   // shared by Procurement, Stores and Assets on Order (one store on this computer)
   const sync = Proc.sync = {
     state: 'off', lastSync: null, fileId: null, docsFolderId: null, timer: null, busy: false,
     token() {
@@ -2052,17 +2098,55 @@
     },
     setState(s) { sync.state = s; store.emit('sync', s); },
     start() {
+      // Every change saved on this computer is "waiting for Google Drive" until an upload that started
+      // after it has finished — even across closing the page or an expired Google sign-in.
+      if (!sync.listening) {
+        sync.listening = true;
+        store.on('saved', util.debounce(() => { if (sync.token()) { if (!sync.timer) sync.start(); else sync.run(); } else sync.renderPending(); }, 1500));
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && sync.pending() && sync.token() && !sync.busy) sync.run(); });
+        setInterval(() => sync.renderPending(), 60000);
+      }
       if (sync.timer) return;
-      if (!sync.token()) { sync.setState('off'); return; }
+      if (!sync.token()) { sync.setState('off'); sync.renderPending(); return; }
       sync.timer = setInterval(sync.run, 20000);
       sync.run();
-      store.on('saved', util.debounce(() => { if (sync.token()) sync.run(); }, 3000));
+    },
+    pending() { try { return Number(localStorage.getItem(PENDING_KEY) || 0); } catch (e) { return 0; } },
+    /** "Not synced" bar: Google sign-in missing or expired while changes are waiting on this computer. */
+    renderPending() {
+      let bar = document.getElementById('procSyncBar');
+      if (!sync.token() && window.MPHDriveResync) { if (bar) bar.remove(); window.MPHDriveResync.show(); return; }
+      const need = !VIEW_ONLY && sync.pending() && !sync.token();
+      if (!need) { if (bar) bar.remove(); return; }
+      if (!bar) {
+        bar = document.createElement('div'); bar.id = 'procSyncBar'; bar.className = 'proc-syncbar';
+        document.body.appendChild(bar);
+      }
+      bar.innerHTML = ui.icon('alert') + '<div><b>Not synced to Google Drive.</b> Changes saved since ' + util.ago(sync.pending()) + ' are only on this computer — other users cannot see them yet. <span class="muted">Your Google sign-in has expired.</span></div><button class="btn sm primary" data-reconnect>Reconnect Google Drive</button>';
+      bar.querySelector('[data-reconnect]').onclick = sync.reconnect;
+    },
+    /** Google sign-in happens on the portal: go there, sync, and come straight back to this page. */
+    reconnect() {
+      const page = (location.pathname.split('/').pop() || 'procurement.html') + (location.hash || '');
+      location.href = 'portal.html?reconnect=1&next=' + encodeURIComponent(page);
+    },
+    /** Other computers' records just arrived: show them (without disturbing anyone typing). */
+    afterIncoming(n) {
+      const busyTyping = document.querySelector('.modal-scrim') || (document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.closest('.view')) || router.beforeLeave;
+      if (!busyTyping) { router.refresh(); return; }
+      if (sync.refreshToastAt && Date.now() - sync.refreshToastAt < 60000) return;
+      sync.refreshToastAt = Date.now();
+      ui.toast(n + ' new or changed ' + util.plural(n, 'record') + ' from other computers — open the page again to see them.', 'info', 8000);
     },
     async api(url, opts) {
       const t = sync.token(); if (!t) throw new Error('not connected');
       opts = opts || {}; opts.headers = Object.assign({ Authorization: 'Bearer ' + t }, opts.headers || {});
       const r = await fetch(url, opts);
-      if (r.status === 401) { sync.setState('off'); throw new Error('Google sign-in expired'); }
+      if (r.status === 401) {
+        try { localStorage.removeItem('assetDashboardGoogleAccessToken'); localStorage.removeItem('assetDashboardGoogleTokenExpiry'); } catch (e) { /* ignore */ }
+        sync.setState('off'); if (window.MPHDriveResync) setTimeout(() => window.MPHDriveResync.show(), 0);
+        throw new Error('Google sign-in expired');
+      }
       if (!r.ok) throw new Error('Drive error ' + r.status);
       return r;
     },
@@ -2095,9 +2179,9 @@
     async run() {
       if (sync.busy) return;
       if (!sync.token()) { sync.setState('off'); return; }
-      sync.busy = true; sync.setState('busy');
+      sync.busy = true; sync.setState('busy'); sync.startedAt = Date.now();
       try {
-        sync.seen = sync.seen || {}; sync.fileIds = sync.fileIds || {};
+        sync.seen = sync.seen || {}; sync.fileIds = sync.fileIds || {}; sync.merged = 0;
         const folders = {};
         for (const u of Object.keys(GDRIVE.UNITS)) folders[u] = await sync.unitFolder(u);
         // Read every unit's records (and the old shared file), skipping copies unchanged since last read.
@@ -2115,10 +2199,11 @@
           try { cloud = JSON.parse(text); } catch (e) { cloud = null; }
           // Never write over a shared copy we could not read — it may hold other computers' work.
           if (!cloud || typeof cloud !== 'object') throw new Error('The Google Drive copy could not be read, so nothing was uploaded over it');
-          store.merge(cloud);
+          sync.merged = (sync.merged || 0) + (store.merge(cloud) || 0);
           sync.seen[f.id] = f.modifiedTime;
         }
         await applySeeds();
+        if (sync.merged) { try { if (domain.rebuildBalances()) store.save(); } catch (e) { console.warn('[Proc sync] balances', e); } sync.afterIncoming(sync.merged); }
         if (VIEW_ONLY) { sync.lastSync = Date.now(); sync.setState('on'); return; }   // view only: read, never upload
         // Each unit's records go back to its own folder.
         const blobs = {};
@@ -2132,6 +2217,8 @@
         // Copy any documents that have not reached Drive yet.
         for (const d of store.list('documents').filter(x => !x.driveFileId && !x.seedFile).slice(0, 5)) await sync.uploadDoc(d).catch(() => {});
         sync.lastSync = Date.now(); sync.setState('on');
+        try { if (Number(localStorage.getItem(PENDING_KEY) || 0) <= sync.startedAt) localStorage.removeItem(PENDING_KEY); } catch (e) { /* ignore */ }
+        sync.renderPending();
         // First sync on a computer: keep a copy of the website's built-in data files in Drive.
         if (window.MPHBuiltInDrive && !MPHBuiltInDrive.status().complete) MPHBuiltInDrive.run().catch(e => console.warn('[Built-in data → Drive]', e.message));
       } catch (e) {
@@ -2242,6 +2329,8 @@
         syncEl.innerHTML = '<span class="sync-dot ' + s + '"></span><span>' + label + (s === 'on' && sync.lastSync ? ' · ' + util.ago(sync.lastSync) : '') + '</span>';
       };
       store.on('sync', showSync); showSync(sync.state);
+      syncEl.style.cursor = 'pointer'; syncEl.title = 'Sync with Google Drive now';
+      syncEl.onclick = () => { if (sync.token()) { if (!sync.busy) sync.run(); } else sync.reconnect(); };
       store.on('saveError', e => {
         syncEl.innerHTML = '<span class="sync-dot err"></span><span>Not saved on this computer — download a backup</span>';
         if (Date.now() - saveErrorShownAt > 60000) { saveErrorShownAt = Date.now(); ui.toast(e.message + ' Download a backup from Settings → Data now, then free some browser storage.', 'error', 15000); }

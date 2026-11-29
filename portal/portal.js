@@ -570,6 +570,8 @@
       const n = loadAccounts().filter(a => a.status === 'active').length;
       setSyncMsg('Sync complete! ' + n + ' active ' + (n === 1 ? 'account' : 'accounts') + '. You may now sign in.', 'ok');
       btn.textContent = 'Synced'; markSynced(); $('#offlineWrap').hidden = true;
+      // Came from a dashboard to reconnect Google Drive: go straight back there.
+      if (new URLSearchParams(location.search).get('reconnect') && session() && nextPage()) { setTimeout(() => routeHome(session()), 600); }
     } catch (e) {
       setSyncMsg('Could not sync: ' + String(e.message).replace(/\.$/, '') + '. Try again or ask the Administrator.', 'err');
       btn.disabled = false; btn.textContent = 'Retry sync'; $('#offlineWrap').hidden = false; const o2 = $('#syncOrb'); if (o2) o2.classList.remove('spin');
@@ -1196,7 +1198,8 @@
     applyHeadings();
     let s = session();
     // Already signed in and sent here by a dashboard: go straight back.
-    if (s && nextPage()) { routeHome(s); return; }
+    const reconnect = new URLSearchParams(location.search).get('reconnect');
+    if (s && nextPage() && !reconnect) { routeHome(s); return; }
     if (s && storedToken()) { synced = true; handOverGoogle(); syncNow(false).catch(() => {}); }
     if (s && location.hash === '#console' && s.role === 'admin') renderConsole();
     else if (s && location.hash === '#hub') renderHub();
