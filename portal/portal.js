@@ -204,9 +204,25 @@
   }
   let cloudDirty = false;
   const PENDING = 'portalCloudPending';   // changes made on this computer that have not reached Google Drive yet
+  // Details of an account kept with their own change time (_fts), so two Administrators changing different
+  // details of the same person on two computers both keep their change. The password travels as one group (pwAt).
+  const PW_KEYS = ['passwordHash', 'mustChangePassword', 'pwAt', '_plain', 'isDefaultAdmin'];
+  const NO_FTS = ['username', '_fts', 'updatedAt', 'updatedBy'].concat(PW_KEYS);
+  function stampChangedDetails(list) {
+    let before; try { before = new Map((readJSON(KEYS.accounts, []) || []).map(a => [a.username, a])); } catch (e) { return; }
+    const now = Date.now();
+    list.forEach(a => {
+      const p = before.get(a.username); if (!p) return;
+      new Set(Object.keys(a).concat(Object.keys(p))).forEach(k => {
+        if (NO_FTS.indexOf(k) >= 0) return;
+        if (JSON.stringify(a[k]) !== JSON.stringify(p[k])) { a._fts = Object.assign({}, a._fts); a._fts[k] = now; }
+      });
+    });
+  }
   function saveAccounts(list, opts) {
     opts = opts || {};
     list.forEach(a => { delete a.password; });
+    if (!opts.fromCloud) stampChangedDetails(list);
     writeJSON(KEYS.accounts, list);
     writeJSON(KEYS.legacy, deriveLegacy(list));
     syncAssetUsers(list);
@@ -423,8 +439,25 @@
       if (!m) { map.set(u, c); changed++; return; }
       const cu = c.updatedAt || 0, mu = m.updatedAt || 0;
       const pc = c.pwAt || 0, pm = m.pwAt || 0;
-      const PW = ['passwordHash', 'mustChangePassword', 'pwAt', '_plain', 'isDefaultAdmin'];
+      const PW = PW_KEYS;
       const takePw = (to, from) => PW.forEach(k => { if (from[k] === undefined) delete to[k]; else to[k] = from[k]; });
+      if (m._fts || c._fts) {
+        // Detail by detail: the later change of each detail wins (details without a time follow the later copy).
+        const before = JSON.stringify(m), fm = m._fts || {}, fc = c._fts || {}, fts = Object.assign({}, fm);
+        new Set(Object.keys(m).concat(Object.keys(c))).forEach(k => {
+          if (NO_FTS.indexOf(k) >= 0) return;
+          const tm = fm[k] || 0, tc = fc[k] || 0;
+          const theirs = (tm || tc) ? tc > tm : cu > mu;
+          if (!theirs) return;
+          if (c[k] === undefined) delete m[k]; else m[k] = c[k];
+          if (tc) fts[k] = tc;
+        });
+        if (pc > pm) takePw(m, c);                                  // the newer password, whichever side
+        m._fts = fts;
+        if (cu > mu) { m.updatedAt = cu; m.updatedBy = c.updatedBy; }
+        if (JSON.stringify(m) !== before) changed++;
+        return;
+      }
       if (cu > mu) {
         const n = Object.assign({}, c);
         if (pm > pc) takePw(n, m);   // this computer has the newer password: keep it
@@ -458,6 +491,7 @@
     const ids = (id ? [id] : []).concat((await filesIn(GDRIVE.FOLDER_ID)).map(f => f.id));
     if (!ids.length) return { found: false, changed: 0 };
     let changed = 0;
+    if (id) cloud.readMt = await fileTime(id);
     for (const fid of ids) {
       const text = await (await api('https://www.googleapis.com/drive/v3/files/' + fid + '?alt=media')).text();
       let j = null; try { j = JSON.parse(text); } catch (e) { j = null; }
@@ -468,9 +502,22 @@
     await upgradeAccounts();
     return { found: true, changed };
   }
+  async function fileTime(id) {
+    try { return ((await (await api('https://www.googleapis.com/drive/v3/files/' + id + '?fields=modifiedTime&supportsAllDrives=true')).json()) || {}).modifiedTime || ''; } catch (e) { return ''; }
+  }
   async function push() {
-    const blob = new Blob([JSON.stringify(payload())], { type: 'application/json' });
     const id = await findFile();
+    // Another computer may have saved the accounts file since we read it: combine its copy first, so
+    // our upload never drops its changes from Drive.
+    for (let tries = 0; id && cloud.readMt && tries < 3; tries++) {
+      const now = await fileTime(id);
+      if (!now || now === cloud.readMt) break;
+      const text = await (await api('https://www.googleapis.com/drive/v3/files/' + id + '?alt=media')).text();
+      let j = null; try { j = JSON.parse(text); } catch (e) { j = null; }
+      if (!j || typeof j !== 'object') throw new Error('the shared accounts file could not be read, so nothing was uploaded over it');
+      mergeCloud(j.data); cloud.readMt = now;
+    }
+    const blob = new Blob([JSON.stringify(payload())], { type: 'application/json' });
     if (id) await api('https://www.googleapis.com/upload/drive/v3/files/' + id + '?uploadType=media', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: blob });
     else {
       const form = new FormData();
@@ -1215,6 +1262,6 @@
     if (a) { try { sessionStorage.setItem('mphEnter:' + a.getAttribute('href').split('#')[0], '1'); } catch (x) { /* ignore */ } }
   }, true);
   window.addEventListener('hashchange', () => { const s = session(); if (!s) return renderLanding(); if (location.hash === '#console' && s.role === 'admin') renderConsole(); else if (location.hash === '#hub') renderHub(); else if (!location.hash) renderLanding(); });
-  window.PortalApp = { loadAccounts, hashPassword, session, mergeCloud, payload };
+  window.PortalApp = { loadAccounts, hashPassword, session, mergeCloud, payload, syncNow };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
