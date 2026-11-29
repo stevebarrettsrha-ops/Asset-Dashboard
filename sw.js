@@ -9,11 +9,14 @@ const SITE = [
 "asset-intake.html",
 "asset-normalizer.js",
 "asset-register-safety.js",
+"back-nav.js",
 "builtin-drive.js",
 "builtin-files.json",
+"drive-resync.js",
 "index.html",
 "intake/pages/intake.js",
 "locations-assets.js",
+"locations-sync.js",
 "locations-seed.js",
 "locations.html",
 "portal.html",
@@ -58,7 +61,8 @@ const SITE = [
 "stores/pages/issues.js",
 "stores/pages/migrate.js",
 "stores/pages/pdfreports.js",
-"stores/pages/reports.js"
+"stores/pages/reports.js",
+"view-only.js"
 ];
 const LIBS = [
 "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",

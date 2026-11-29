@@ -608,6 +608,7 @@
   <script>/* Offline copy of the site (sw.js) */ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});</script>
     <script src="view-only.js"></script>
     <script src="back-nav.js" defer></script>
+    <script src="drive-resync.js" defer></script>
 </head>
 <body>
     <!-- ===== Header ===== -->
@@ -693,6 +694,7 @@
     <!-- Shared asset code reference (same list as the Asset Manager dashboard) -->
     <script src="asset-codes.js"></script>
     <script src="asset-normalizer.js"></script>
+    <script src="locations-sync.js"></script>
 
     <script>
     /* ---- shared dark-mode theme (persists across the app) ---- */
@@ -768,6 +770,8 @@
         // checks this key and uploads location records with the next sync,
         // even when the edit happened on this standalone page).
         try { localStorage.setItem(STORAGE_KEY + 'Dirty', '1'); } catch (e) {}
+        // Opened on its own: send it to Google Drive in a few seconds (locations-sync.js).
+        try { window.postMessage({ type: 'mph-location-records-saved' }, window.location.origin); } catch (e) {}
         // When embedded in the dashboard, tell it immediately.
         try {
             if (window.parent && window.parent !== window) {

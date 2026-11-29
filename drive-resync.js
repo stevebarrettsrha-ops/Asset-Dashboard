@@ -5,7 +5,8 @@
    yet and brings in everyone else's changes. Only when there is no internet can it be put off, for ten
    minutes at a time — work keeps being saved on this computer meanwhile.
    Procurement, Stores, Assets on Order (procurement/core.js: Proc.sync) and the Fixed Asset Register
-   (index.html: handleGoogleAuthCallback / mphCloudCatchUp) both use it. */
+   (index.html: handleGoogleAuthCallback / mphCloudCatchUp) both use it, and so does Location Records
+   opened on its own (locations-sync.js). */
 (function () {
   'use strict';
   if (window.top !== window) return;
@@ -33,6 +34,7 @@
     var p = parseInt(read('procSyncPending') || '0', 10);
     var reg = read('assetDashboardUploadPending') === '1' || (isRegister() && typeof window.dataIsDirty !== 'undefined' && window.dataIsDirty);
     try { if (isRegister() && typeof dataIsDirty !== 'undefined' && dataIsDirty) reg = true; } catch (e) { /* ignore */ }
+    if (read('hospitalLocationRecordsDirty') === '1') reg = true;   // Location Records changes
     return { since: p || 0, any: !!(p || reg) };
   }
   function ago(ts) { var s = (Date.now() - ts) / 1000; if (s < 90) return 'a moment ago'; if (s < 3600) return Math.round(s / 60) + ' minutes ago'; if (s < 86400) return Math.round(s / 3600) + ' hours ago'; return Math.round(s / 86400) + ' days ago'; }
@@ -115,6 +117,9 @@
           var t0 = Date.now();
           (function wait() { if (!S.busy && S.lastSync && S.lastSync >= t0 - 1000) return res({ error: S.state === 'err' ? (S.lastError || 'Drive sync problem') : '' }); if (Date.now() - t0 > 45000) return res({ error: 'Sync is taking long — it carries on in the background.' }); setTimeout(wait, 400); })();
         });
+      }
+      if (window.MPHLocationsSync) {   // Location Records page on its own
+        return window.MPHLocationsSync.run().then(function () { var s = window.MPHLocationsSync.state(); return { error: s === 'err' ? 'Drive sync problem — your changes are kept on this computer and retried.' : '' }; });
       }
       if (isRegister()) {
         window._mphCatchUpAfterSignIn = true;
