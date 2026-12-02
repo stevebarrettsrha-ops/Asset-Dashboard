@@ -18,6 +18,10 @@
     '@media(max-width:860px){.gr-lines thead{display:none}.gr-lines,.gr-lines tbody,.gr-lines tr,.gr-lines td{display:block;width:100%}.gr-lines tr{border-bottom:1px solid var(--border);padding:10px 12px}.gr-lines td{border:0!important;padding:4px 0!important}' +
     '.gr-lines td[data-l]::before{content:attr(data-l);display:block;font-size:11px;font-weight:600;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:2px}.gr-lines .w80,.gr-lines .w110,.gr-lines .w200{width:100%}}';
   const state = { month: '' };
+  const OH_CSS = '.gr-ohbar{display:flex;gap:8px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--border)}.gr-ohbar input[type=search]{flex:1;min-width:200px}.gr-ohbar select{width:auto}' +
+    '.gr-ohwrap{max-height:560px;overflow:auto}.gr-oh thead th{position:sticky;top:0;z-index:1;background:var(--surface-2,var(--surface))}.gr-oh td{vertical-align:middle}.gr-oh .w90{width:96px;height:34px;text-align:right}.gr-oh td.actions{white-space:nowrap;text-align:right}' +
+    '@media(max-width:860px){.gr-ohwrap{max-height:70vh}.gr-oh thead{display:none}.gr-oh,.gr-oh tbody,.gr-oh tr,.gr-oh td{display:block;width:100%}.gr-oh tr{border-bottom:1px solid var(--border);padding:10px 12px;display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}' +
+    '.gr-oh td{border:0!important;padding:0!important;text-align:left!important}.gr-oh td:first-child{grid-column:1/-1}.gr-oh td.actions{grid-column:1/-1}.gr-oh td[data-l]::before{content:attr(data-l);display:block;font-size:11px;font-weight:600;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:2px}.gr-oh .w90{width:100%}}';
 
   /* ---------------------------------------------------------- what counts as grocery */
   function foodLine() { return store.list('budgetLines').find(l => l.active !== false && /food/i.test(l.name || '')) || null; }
@@ -97,6 +101,192 @@
   }
   const SECTION_ORDER = ['Groceries', 'Meat, fish and poultry', 'Infant formula', 'Disposables', 'Green groceries', 'Medical nutritional'];
 
+  /* ================================================================ GROCERIES ON HAND
+     What the Dietary store holds now. These are the Inventory's "Grocery & Dietary" stock items, so a change
+     here is the same change in Inventory, Bin cards, Reorder and the reports (one stock record, not a copy).
+     A new quantity is posted as a stock adjustment, so every computer adds up to the same balance after a sync. */
+  const GROCERY_CAT = 'Grocery & Dietary';
+  const SECTIONS = SECTION_ORDER.concat(['Cleaning & kitchen', 'Other']);
+  const isGroceryItem = i => i && i.status !== 'Inactive' && (i.category === GROCERY_CAT || i.grocery === true);
+  const onHandItems = () => store.list('stockItems').filter(isGroceryItem);
+  const ohState = { q: '', sec: '', st: '' };
+  const counted = i => !!i.groceryCountedAt || !!store.find('stockMoves', m => m.itemId === i.id);
+  function ohStatus(i) {
+    const q = util.num(i.onHand), rl = util.num(i.reorderLevel);
+    if (q <= 0 && !counted(i)) return { k: 'Not counted', tone: '' };
+    if (q <= 0) return { k: 'Out', tone: 'danger' };
+    if (rl > 0 && q <= rl) return { k: 'Low', tone: 'warning' };
+    return { k: 'In stock', tone: 'success' };
+  }
+  function lastUpdated(i) {
+    const m = store.filter('stockMoves', x => x.itemId === i.id).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0];
+    const at = i.groceryCountedAt && (!m || i.groceryCountedAt.slice(0, 10) >= (m.date || '')) ? i.groceryCountedAt : (m ? m.date : '');
+    return at ? { at, by: i.groceryCountedAt === at ? (i.groceryCountedBy || '') : (m.createdBy || '') } : null;
+  }
+  function onHandCard() {
+    const all = onHandItems();
+    const low = all.filter(i => ohStatus(i).k === 'Out' || ohStatus(i).k === 'Low').length;
+    const notYet = all.filter(i => ohStatus(i).k === 'Not counted').length;
+    const vo = Proc.viewOnly;
+    return '<div class="card mb-3" id="grOnHand"><div class="card-h"><div><h3>Groceries on hand</h3><div class="sub">What the Dietary store holds now — ' + util.int(all.length) + ' items' +
+      (low ? ' · <b style="color:var(--warning)">' + low + ' out or low</b>' : '') + (notYet ? ' · ' + notYet + ' not counted yet' : '') + '. Type the quantity you have to update it; it is the same stock as Inventory → ' + esc(GROCERY_CAT) + '.</div></div>' +
+      '<div class="row">' + '<button class="btn sm" data-oh="xls">' + ui.icon('download', 'sm') + 'Excel</button>' +
+      (vo ? '' : '<button class="btn sm primary" data-oh="add">' + ui.icon('plus', 'sm') + 'Add grocery item</button>') + '</div></div>' +
+      '<div class="gr-ohbar"><input class="input" type="search" data-oh="q" placeholder="Search groceries on hand…" value="' + esc(ohState.q) + '">' +
+      '<select class="input" data-oh="sec"><option value="">All sections</option>' + SECTIONS.concat(['(No section)']).map(x => '<option' + (ohState.sec === x ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select>' +
+      '<select class="input" data-oh="st"><option value="">Any stock level</option>' + ['Out', 'Low', 'In stock', 'Not counted'].map(x => '<option' + (ohState.st === x ? ' selected' : '') + '>' + x + '</option>').join('') + '</select></div>' +
+      '<div class="table-wrap gr-ohwrap"><table class="table gr-oh"><thead><tr><th>Item</th><th>Section</th><th>Unit</th><th class="num">On hand</th><th>Level</th><th>Last updated</th><th></th></tr></thead><tbody data-oh="body"></tbody></table></div>' +
+      '<div class="small muted" data-oh="foot" style="padding:8px 14px"></div></div>';
+  }
+  function bindOnHand(el) {
+    const card = el.querySelector('#grOnHand'); if (!card) return;
+    const body = card.querySelector('[data-oh=body]'), foot = card.querySelector('[data-oh=foot]');
+    const vo = Proc.viewOnly;
+    const draw = () => {
+      const q = ohState.q.trim().toLowerCase();
+      const rows = onHandItems().filter(i => (!q || (i.name + ' ' + (i.code || '') + ' ' + (i.grocerySection || '')).toLowerCase().indexOf(q) >= 0) &&
+        (!ohState.sec || (ohState.sec === '(No section)' ? !i.grocerySection : i.grocerySection === ohState.sec)) && (!ohState.st || ohStatus(i).k === ohState.st))
+        .sort((a, b) => (SECTIONS.indexOf(a.grocerySection) + 1 || 99) - (SECTIONS.indexOf(b.grocerySection) + 1 || 99) || a.name.localeCompare(b.name));
+      body.innerHTML = rows.length ? rows.map(i => {
+        const st = ohStatus(i), up = lastUpdated(i);
+        return '<tr data-id="' + esc(i.id) + '"><td data-l="Item"><div class="t-title">' + esc(i.name) + '</div><div class="t-sub mono">' + esc(i.code || '') + '</div></td>' +
+          '<td data-l="Section">' + (i.grocerySection ? esc(i.grocerySection) : '<span class="muted">—</span>') + '</td>' +
+          '<td data-l="Unit">' + esc(i.unit || 'each') + '</td>' +
+          '<td data-l="On hand" class="num"><input class="input w90 num" type="number" min="0" step="any" data-q="' + esc(i.id) + '" value="' + esc(String(util.num(i.onHand))) + '" aria-label="On hand — ' + esc(i.name) + '"' + (vo ? ' disabled' : '') + '></td>' +
+          '<td data-l="Level">' + ui.badge(st.k, st.tone) + (util.num(i.reorderLevel) ? '<div class="t-sub">reorder at ' + util.num(i.reorderLevel) + '</div>' : '') + '</td>' +
+          '<td data-l="Last updated" class="small">' + (up ? util.date(up.at) + (up.by ? '<div class="t-sub">' + esc(up.by) + '</div>' : '') : '<span class="muted">not counted yet</span>') + '</td>' +
+          '<td class="actions">' + (vo ? '' : '<button class="btn sm ghost" data-edit="' + esc(i.id) + '" title="Edit item">' + ui.icon('edit', 'sm') + '</button><button class="btn sm ghost" data-del="' + esc(i.id) + '" title="Remove item">' + ui.icon('trash', 'sm') + '</button>') + '</td></tr>';
+      }).join('') : '<tr><td colspan="7">' + ui.empty('cart', onHandItems().length ? 'No groceries match' : 'No groceries on hand yet', onHandItems().length ? 'Change the search or filters.' : 'Add the items the Dietary store keeps.') + '</td></tr>';
+      const all = onHandItems();
+      foot.textContent = rows.length + ' of ' + all.length + ' items shown · ' + all.filter(i => util.num(i.onHand) > 0).length + ' in stock · ' + all.filter(i => ohStatus(i).k === 'Low').length + ' low · ' + all.filter(i => ohStatus(i).k === 'Out').length + ' out · ' + all.filter(i => ohStatus(i).k === 'Not counted').length + ' not counted yet';
+      body.querySelectorAll('[data-q]').forEach(inp => {
+        inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } };
+        inp.onchange = () => { if (setOnHand(inp.dataset.q, inp.value)) refreshRow(inp.dataset.q); else inp.value = util.num((store.get('stockItems', inp.dataset.q) || {}).onHand); };
+      });
+      body.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => editGroceryItem(b.dataset.edit).then(ch => { if (ch) draw(); }));
+      body.querySelectorAll('[data-del]').forEach(b => b.onclick = () => removeGroceryItem(b.dataset.del).then(ch => { if (ch) draw(); }));
+    };
+    // redraw one row in place, so typing down the list keeps its place and focus
+    const refreshRow = id => {
+      const tr = body.querySelector('tr[data-id="' + id + '"]'); const i = store.get('stockItems', id); if (!tr || !i) return draw();
+      const st = ohStatus(i), up = lastUpdated(i);
+      tr.children[4].innerHTML = ui.badge(st.k, st.tone) + (util.num(i.reorderLevel) ? '<div class="t-sub">reorder at ' + util.num(i.reorderLevel) + '</div>' : '');
+      tr.children[5].innerHTML = up ? util.date(up.at) + (up.by ? '<div class="t-sub">' + esc(up.by) + '</div>' : '') : '';
+      const all = onHandItems();
+      foot.textContent = body.querySelectorAll('tr[data-id]').length + ' of ' + all.length + ' items shown · ' + all.filter(x => util.num(x.onHand) > 0).length + ' in stock · ' + all.filter(x => ohStatus(x).k === 'Low').length + ' low · ' + all.filter(x => ohStatus(x).k === 'Out').length + ' out · ' + all.filter(x => ohStatus(x).k === 'Not counted').length + ' not counted yet';
+    };
+    card.querySelector('[data-oh=q]').oninput = e => { ohState.q = e.target.value; draw(); };
+    card.querySelector('[data-oh=sec]').onchange = e => { ohState.sec = e.target.value; draw(); };
+    card.querySelector('[data-oh=st]').onchange = e => { ohState.st = e.target.value; draw(); };
+    const add = card.querySelector('[data-oh=add]'); if (add) add.onclick = () => addGroceryItem().then(it => { if (it) { ohState.q = ''; router.refresh(); } });
+    card.querySelector('[data-oh=xls]').onclick = () => C.excel([{ name: 'Groceries on hand', cols: [12, 40, 22, 10, 10, 10, 12, 14],
+      rows: onHandItems().map(i => ({ Code: i.code, Item: i.name, Section: i.grocerySection || '', Unit: i.unit, 'On hand': util.num(i.onHand), 'Reorder level': util.num(i.reorderLevel), Level: ohStatus(i).k, 'Last updated': (lastUpdated(i) || {}).at || '' })) }], 'Groceries on hand ' + util.today());
+    draw();
+  }
+  /** Set what is on hand: the difference is posted as a stock adjustment (a count). Returns true when saved. */
+  function setOnHand(id, value) {
+    const i = store.get('stockItems', id); if (!i) return false;
+    if (String(value).trim() === '') { ui.toast('Type the quantity on hand (0 if there is none).', 'warning'); return false; }
+    const v = util.num(value);
+    if (!(v >= 0)) { ui.toast('The quantity on hand cannot be below zero.', 'warning'); return false; }
+    const diff = util.round2(v - util.num(i.onHand));
+    try {
+      if (diff) domain.postStock({ itemId: id, type: 'Adjustment', qty: diff, date: util.today(), ref: 'Groceries on hand', reason: 'Count correction', notes: 'Quantity on hand updated on the Grocery Order page' });
+      store.upsert('stockItems', { id, groceryCountedAt: new Date().toISOString(), groceryCountedBy: domain.officer().name });
+    } catch (e) { ui.toast(e.message, 'error'); return false; }
+    if (diff) Proc.audit('Groceries on hand', i.name + ': ' + util.num(i.onHand) + ' → ' + v + ' ' + (i.unit || ''), id);
+    ui.toast(i.name + ': ' + v + ' ' + (i.unit || '') + ' on hand');
+    return true;
+  }
+  function groceryFields(i, isNew) {
+    let dl = document.getElementById('dl-gr-units'); if (!dl) { dl = document.createElement('datalist'); dl.id = 'dl-gr-units'; document.body.appendChild(dl); }
+    dl.innerHTML = ['case', 'each', 'box', 'bag', 'pack', 'tin', 'bottle', 'jar', 'gal', 'tub', 'bucket', 'jug', 'lb', 'kg', 'dozen', 'tray', 'roll'].map(u => '<option value="' + u + '">').join('');
+    const f = [
+      { name: 'name', label: 'Item', value: i.name || '', required: true, span: 's8', placeholder: 'e.g. Ketchup 750 ml', list: 'dl-grocery' },
+      { name: 'unit', label: 'Unit', value: i.unit || 'case', list: 'dl-gr-units', required: true, span: 's4' },
+      { name: 'section', label: 'Section', type: 'select', options: [{ value: '', label: '— None —' }].concat(SECTIONS.map(x => ({ value: x, label: x }))), value: i.grocerySection || '', span: 's6' },
+      { name: 'reorderLevel', label: 'Reorder level', type: 'number', value: i.reorderLevel || 0, span: 's6', hint: 'Shown as “Low” at or below this' }
+    ];
+    if (isNew) f.push({ name: 'onHand', label: 'On hand now', type: 'number', value: '', span: 's6', hint: 'Leave blank if none' });
+    f.push({ name: 'notes', label: 'Notes', value: i.notes || '', span: isNew ? 's6' : 's12' });
+    return f;
+  }
+  function nextGroceryCode() {
+    const counters = store.db.settings.counters = store.db.settings.counters || {};
+    const top = Math.max(0, ...store.list('stockItems').map(x => { const m = /^GRO-(\d+)$/.exec(x.code || ''); return m ? +m[1] : 0; }));
+    counters.gro = Math.max(counters.gro || 0, top);
+    return 'GRO-' + String(store.next('gro')).padStart(3, '0');
+  }
+  async function addGroceryItem() {
+    itemsDatalist(catalogue());
+    const v = await ui.form('Add grocery item', groceryFields({}, true), { ok: 'Add to groceries on hand', size: 'lg' });
+    if (!v) return null;
+    const name = String(v.name || '').trim(); if (!name) { ui.toast('Enter the item name.', 'warning'); return null; }
+    const same = store.list('stockItems').find(x => x.status !== 'Inactive' && String(x.name || '').trim().toLowerCase() === name.toLowerCase());
+    if (same && isGroceryItem(same)) { ui.toast('“' + same.name + '” is already in groceries on hand — change its quantity in the list.', 'warning'); return null; }
+    let it;
+    if (same) {   // an existing Inventory item: count it as a grocery as well
+      it = store.upsert('stockItems', { id: same.id, grocery: true, grocerySection: v.section || same.grocerySection || '', reorderLevel: util.num(v.reorderLevel) || same.reorderLevel || 0 });
+    } else {
+      it = store.upsert('stockItems', { code: nextGroceryCode(), name, unit: v.unit || 'case', category: GROCERY_CAT, location: '', reorderLevel: util.num(v.reorderLevel), reorderQty: 0, maxLevel: 0,
+        trackExpiry: false, onHand: 0, avgCost: 0, value: 0, batches: [], status: 'Active', grocerySection: v.section || '', notes: v.notes || '' });
+    }
+    if (String(v.onHand).trim() !== '' && util.num(v.onHand) > 0) {
+      try { domain.postStock({ itemId: it.id, type: 'Opening', qty: util.num(v.onHand), date: util.today(), ref: 'Groceries on hand', reason: 'Opening balance', notes: 'Added on the Grocery Order page' }); }
+      catch (e) { ui.toast(e.message, 'error'); }
+      store.upsert('stockItems', { id: it.id, groceryCountedAt: new Date().toISOString(), groceryCountedBy: domain.officer().name });
+    }
+    Proc.audit('Groceries on hand', 'Added ' + it.code + ' — ' + it.name, it.id);
+    ui.toast(it.name + ' added to groceries on hand');
+    return it;
+  }
+  async function editGroceryItem(id) {
+    const i = store.get('stockItems', id); if (!i) return false;
+    const v = await ui.form('Edit ' + (i.code || 'grocery item'), groceryFields(i, false), { ok: 'Save' });
+    if (!v) return false;
+    const name = String(v.name || '').trim(); if (!name) { ui.toast('Enter the item name.', 'warning'); return false; }
+    store.upsert('stockItems', { id, name, unit: v.unit || i.unit, grocerySection: v.section || '', reorderLevel: util.num(v.reorderLevel), notes: v.notes || '' });
+    Proc.audit('Groceries on hand', 'Edited ' + (i.code || '') + ' — ' + name, id);
+    ui.toast('Saved'); return true;
+  }
+  /** Remove from groceries on hand. An item that never moved is deleted; one with history is retired
+      (its bin card and reports keep it), and any quantity left is written off with the reason given. */
+  async function removeGroceryItem(id) {
+    const i = store.get('stockItems', id); if (!i) return false;
+    const moved = store.filter('stockMoves', m => m.itemId === id).length > 0;
+    const left = util.num(i.onHand);
+    const ok = await ui.confirm('Remove <b>' + esc(i.name) + '</b> from groceries on hand?' + (left > 0 ? '<br><br>' + left + ' ' + esc(i.unit || '') + ' are still recorded on hand — they will be written off (bin card keeps the record).' : '') +
+      (moved ? '<br><br>Its bin card and history are kept; it no longer shows as a stock item.' : ''), { ok: 'Remove', danger: true });
+    if (!ok) return false;
+    try {
+      if (left > 0) domain.postStock({ itemId: id, type: 'Write-off', qty: -left, date: util.today(), ref: 'Groceries on hand', reason: 'Removed from groceries on hand', notes: 'Removed on the Grocery Order page' });
+      if (!moved && left <= 0) store.remove('stockItems', id);
+      else store.upsert('stockItems', { id, status: 'Inactive', grocery: false });
+    } catch (e) { ui.toast(e.message, 'error'); return false; }
+    Proc.audit('Groceries on hand', 'Removed ' + (i.code || '') + ' — ' + i.name, id);
+    ui.toast(i.name + ' removed'); return true;
+  }
+  /** The "Groceries on hand" item an order line stands for: the linked stock item, else the one whose words
+      all appear in the line ("Daffodil cornmeal" → CORNMEAL). Two equally good matches: none (no guessing). */
+  const STOP = new Set(['and', 'the', 'for', 'with', 'pack', 'case', 'each', 'box', 'bag', 'size', 'pcs', 'tin', 'tins']);
+  const words = t => String(t || '').toLowerCase().replace(/[^a-z ]+/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !STOP.has(w));
+  function onHandItemFor(description, stockItemId) {
+    const linked = stockItemId && store.get('stockItems', stockItemId);
+    if (linked && isGroceryItem(linked)) return linked;
+    const dw = new Set(words(description)); if (!dw.size) return null;
+    const has = w => dw.has(w) || dw.has(w.replace(/s$/, '')) || dw.has(w + 's');
+    let best = [], n = 0;
+    onHandItems().forEach(i => { const iw = words(i.name); if (!iw.length || !iw.every(has)) return; if (iw.length > n) { best = [i]; n = iw.length; } else if (iw.length === n) best.push(i); });
+    return best.length === 1 ? best[0] : null;
+  }
+  /** On hand for a grocery order line, once that item has been counted in "Groceries on hand"
+      (an item never counted keeps the sheet's figure). */
+  function countedOnHand(description, stockItemId) {
+    const i = onHandItemFor(description, stockItemId); if (!i) return undefined;
+    if (!i.groceryCountedAt && !store.find('stockMoves', m => m.itemId === i.id)) return undefined;
+    return { qty: util.num(i.onHand), unit: i.unit || '', name: i.name };
+  }
+
   /* ================================================================ LIST */
   function monthsAvailable(pos) {
     const set = new Set([util.today().slice(0, 7), util.today().slice(0, 7) > '' ? util.addDays(util.today().slice(0, 7) + '-01', 32).slice(0, 7) : '']);
@@ -125,9 +315,11 @@
       ui.kpi({ label: 'Ordered (POs)', icon: 'cart', value: util.moneyShort(ordered), title: util.money(ordered), meta: util.int(pos.length) + ' grocery ' + util.plural(pos.length, 'PO') + ' in ' + util.monthLabel(month) }) +
       ui.kpi({ label: 'Remaining', icon: 'scale', tone: b && ordered > limit ? 'bad' : 'ok', value: b ? util.moneyShort(limit - ordered) : '—', title: b ? util.money(limit - ordered) : '', meta: b ? (limit ? Math.round(ordered / limit * 100) + '% used' : '') : '' }) +
       ui.kpi({ label: 'Delivered', icon: 'truck', value: util.moneyShort(recv), title: util.money(recv), meta: util.int(pos.filter(p => received(p) !== 'Received').length) + ' still to arrive' }) + '</div>' +
+      onHandCard() +
       '<div class="card mb-3"><div class="card-h"><div><h3>Grocery lists</h3><div class="sub">Prepared here and sent to Procurement as a purchase request' + (requested ? ' · ' + util.money(requested) + ' requested for ' + util.monthLabel(month) : '') + '</div></div></div><div id="grLists"></div></div>' +
       '<div class="card"><div class="card-h"><div><h3>Grocery purchase orders — ' + util.monthLabel(month) + '</h3><div class="sub">Food and grocery POs issued by Procurement</div></div><button class="btn sm" data-x>' + ui.icon('download', 'sm') + 'Excel</button></div><div id="grPos"></div></div>';
     el.querySelector('#grMonth').onchange = e => { state.month = e.target.value; location.hash = '#/grocery?m=' + e.target.value; };
+    bindOnHand(el);
     const posFor = r => store.filter('purchaseOrders', p => p.requisitionId === r.id || (r.comparisonId && p.comparisonId === r.comparisonId));
     ui.table(el.querySelector('#grLists'), {
       rows: lists, pageSize: 10, placeholder: 'Search grocery lists…', initialSort: { key: 'month', dir: -1 },
@@ -176,7 +368,8 @@
       section: i.section || '', brand: i.brand || '', note: i.note || '', stockBalance: i.stockBalance }));
     const fromStandard = std => std.items.map(x => { const c = cat.get(String(x.description).trim().toLowerCase()) || {};
       return { description: x.description, unit: x.unit || c.unit || 'each', qty: util.num(x.qty), price: util.num(x.price) || util.num(c.price), supplier: x.supplier || c.supplier || '', stockItemId: c.stockItemId || '',
-        section: x.section || '', brand: x.brand || '', note: x.note || '', stockBalance: x.stockBalance }; });
+        section: x.section || '', brand: x.brand || '', note: x.note || '',
+        ...(v => v ? { stockBalance: v.qty, onHandFrom: v.qty + ' ' + v.unit + ' ' + v.name } : { stockBalance: x.stockBalance })(countedOnHand(x.description, c.stockItemId)) }; });
     const std0 = !existing && q.blank === undefined ? standardList() : null;
     if (std0) {
       lines.push.apply(lines, fromStandard(std0));
@@ -215,7 +408,7 @@
       let lastSec = null;
       tbody.innerHTML = lines.length ? lines.map((l, i) => {
         const it = l.stockItemId ? store.get('stockItems', l.stockItemId) : null;
-        const info = [l.brand ? 'Brand: ' + l.brand : '', l.note ? 'Sheet: ' + l.note : '', l.stockBalance !== undefined && l.stockBalance !== '' && l.stockBalance !== null ? 'Stock balance: ' + l.stockBalance : ''].filter(Boolean).join(' · ');
+        const info = [l.brand ? 'Brand: ' + l.brand : '', l.note ? 'Sheet: ' + l.note : '', l.onHandFrom ? 'On hand: ' + l.onHandFrom : l.stockBalance !== undefined && l.stockBalance !== '' && l.stockBalance !== null ? 'Stock balance: ' + l.stockBalance : ''].filter(Boolean).join(' · ');
         const extra = (it ? '<div class="t-sub">' + esc(it.code) + ' · ' + util.int(it.onHand) + ' ' + esc(it.unit || '') + ' on hand · ' + util.int(usedLast30(it.id)) + ' used in 30 days</div>' : '') + (info ? '<div class="gr-note">' + esc(info) + '</div>' : '');
         const sec = grouped ? (l.section || 'Other items') : null;
         const head = grouped && sec !== lastSec ? '<tr class="gr-sec"><td colspan="8">' + esc(sec) + '</td></tr>' : '';
@@ -373,7 +566,7 @@
     id: 'grocery', title: 'Grocery Order', icon: 'cart', section: 'Workflow', order: 24,
     count: () => groceryLists().filter(r => r.status === 'Draft').length,
     render(el, params) {
-      C.css('css-grocery', CSS);
+      C.css('css-grocery', CSS); C.css('css-grocery-oh', OH_CSS);
       if (params[0]) return renderEditor(el, params[0]);
       renderList(el);
     }
