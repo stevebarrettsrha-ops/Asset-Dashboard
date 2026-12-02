@@ -1316,6 +1316,7 @@
   const NUMBERED = [
     { coll: 'stockItems', field: 'code', re: /^STK-(\d+)$/, counter: 'itm', fmt: n => 'STK-' + String(n).padStart(4, '0') },
     { coll: 'stockItems', field: 'code', re: /^DST-(\d+)$/, counter: 'dst', fmt: n => 'DST-' + String(n).padStart(3, '0') },
+    { coll: 'stockItems', field: 'code', re: /^GRO-(\d+)$/, counter: 'gro', fmt: n => 'GRO-' + String(n).padStart(3, '0') },
     { coll: 'stockIssues', field: 'number', re: /^SIV-(\d+)$/, counter: 'siv', fmt: n => 'SIV-' + String(n).padStart(4, '0') },
     { coll: 'stockCounts', field: 'number', re: /^CNT-(\d+)$/, counter: 'cnt', fmt: n => 'CNT-' + String(n).padStart(4, '0') },
     { coll: 'requisitions', field: 'number', re: /^REQ-(\d+)$/, counter: 'req', fmt: n => 'REQ-' + n }
