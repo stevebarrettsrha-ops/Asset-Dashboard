@@ -140,14 +140,16 @@
     const cats = (S().categories || []).slice(); if (it.category && cats.indexOf(it.category) < 0) cats.push(it.category);
     const locs = (S().locations || []).slice(); if (it.location && locs.indexOf(it.location) < 0) locs.push(it.location);
     let dl = document.getElementById('dl-units'); if (!dl) { dl = document.createElement('datalist'); dl.id = 'dl-units'; document.body.appendChild(dl); }
-    dl.innerHTML = UNITS.map(u => '<option value="' + u + '">').join('');
+    // every unit already used in the store is offered too, so a new one typed once is there next time
+    const units = UNITS.slice(); store.list('stockItems').forEach(i => { const u = String(i.unit || '').trim(); if (u && !units.some(x => x.toLowerCase() === u.toLowerCase())) units.push(u); });
+    dl.innerHTML = units.map(u => '<option value="' + esc(u) + '">').join('');
     let dll = document.getElementById('dl-locs'); if (!dll) { dll = document.createElement('datalist'); dll.id = 'dl-locs'; document.body.appendChild(dll); }
     dll.innerHTML = locs.map(u => '<option value="' + esc(u) + '">').join('');
     const f = [
       { name: 'name', label: 'Item name', value: it.name, required: true, span: 's8', placeholder: 'e.g. A4 Copy Paper 80gsm' },
       { name: 'code', label: 'Item code', value: it.code, span: 's4', placeholder: isNew ? 'Leave blank to number it' : '', hint: isNew ? 'Barcode or your own code' : '' },
       { name: 'category', label: 'Category', type: 'select', options: cats, value: it.category || 'General', span: 's4' },
-      { name: 'unit', label: 'Unit of issue', value: it.unit || 'each', list: 'dl-units', span: 's4', required: true },
+      { name: 'unit', label: 'Unit of issue', value: it.unit || 'each', list: 'dl-units', span: 's4', required: true, hint: 'Pick from the list or type your own' },
       { name: 'location', label: 'Bin / location', value: it.location || '', list: 'dl-locs', span: 's4' },
       { name: 'reorderLevel', label: 'Reorder level', type: 'number', value: it.reorderLevel || 0, span: 's4', hint: 'Flag for reorder at or below this' },
       { name: 'reorderQty', label: 'Reorder quantity', type: 'number', value: it.reorderQty || 0, span: 's4' },
@@ -185,9 +187,12 @@
     const v = await ui.form('Edit ' + it.code, itemFields(it, false), { ok: 'Save', size: 'lg' });
     if (!v) return;
     if (v.code && v.code !== it.code && store.find('stockItems', i => i.id !== it.id && (i.code || '').toLowerCase() === v.code.toLowerCase())) return ui.toast('Item code ' + v.code + ' is already used.', 'warning');
-    store.upsert('stockItems', { id: it.id, name: v.name, code: v.code || it.code, unit: v.unit, category: v.category, location: v.location, reorderLevel: util.num(v.reorderLevel), reorderQty: util.num(v.reorderQty),
+    const newUnit = String(v.unit || '').trim() || it.unit || 'each';
+    if (newUnit !== (it.unit || 'each') && util.num(it.onHand) > 0 &&
+      !(await ui.confirm('Change the unit of issue from <b>' + esc(it.unit || 'each') + '</b> to <b>' + esc(newUnit) + '</b>?<br><br>The ' + qtyFmt(it.onHand) + ' in stock will then read as <b>' + qtyFmt(it.onHand) + ' ' + esc(newUnit) + '</b>. If the count is different in the new unit (for example 1 case = 50 each), use <b>Adjust stock</b> afterwards with the reason “Count correction”.', { ok: 'Change unit' }))) return;
+    store.upsert('stockItems', { id: it.id, name: v.name, code: v.code || it.code, unit: newUnit, category: v.category, location: v.location, reorderLevel: util.num(v.reorderLevel), reorderQty: util.num(v.reorderQty),
       maxLevel: util.num(v.maxLevel), trackExpiry: !!v.trackExpiry, aliases: v.aliases ? v.aliases.split(',').map(s => s.trim()).filter(Boolean) : [], notes: v.notes });
-    Proc.audit('Edit Stock Item', it.code + ' — ' + v.name, it.id);
+    Proc.audit('Edit Stock Item', it.code + ' — ' + v.name + (newUnit !== (it.unit || 'each') ? ' (unit ' + (it.unit || 'each') + ' → ' + newUnit + ')' : ''), it.id);
     ui.toast('Item saved'); router.refresh();
   }
 

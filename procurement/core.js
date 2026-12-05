@@ -1568,6 +1568,23 @@
       });
     });
   };
+  /* Pick lists (unit of measure, bin / location): a browser only offers the choices that match what is
+     already in the box, so a filled-in box looked locked to its current value. On focus the box is
+     emptied (the old value shows faintly) so every choice is offered; leaving it empty puts the old value back. */
+  const PICK_LISTS = { 'dl-units': 1, 'dl-locs': 1, 'dl-gr-units': 1 };
+  if (!window.__procPickLists) {
+    window.__procPickLists = true;
+    document.addEventListener('focusin', e => {
+      const t = e.target; if (!t || t.tagName !== 'INPUT' || !PICK_LISTS[t.getAttribute('list')] || t.readOnly || t.disabled) return;
+      if (!t.value) return;
+      t.dataset.was = t.value; t.dataset.ph = t.placeholder || ''; t.placeholder = t.value; t.value = '';
+    });
+    document.addEventListener('focusout', e => {
+      const t = e.target; if (!t || t.tagName !== 'INPUT' || t.dataset.was === undefined) return;
+      if (!t.value.trim()) t.value = t.dataset.was;
+      t.placeholder = t.dataset.ph || ''; delete t.dataset.was; delete t.dataset.ph;
+    });
+  }
   /** Ask for a few fields. fields: [{name, label, type, value, options, required, hint, span}] → Promise<object|null> */
   ui.form = function (title, fields, o) {
     o = o || {};
