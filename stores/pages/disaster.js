@@ -136,7 +136,7 @@
     const v = await ui.form('Add disaster item', [
       { name: 'existing', label: 'Use an item already in Inventory (optional)', type: 'select', options: [{ value: '', label: '— A new item kept only for disasters —' }].concat(itemPicker()), hint: 'Choose an existing item only when all of its stock is the disaster reserve. Otherwise add a separate item for the disaster store.' },
       { name: 'name', label: 'Item name', placeholder: 'e.g. Bottled drinking water (5 gal)', span: 's8' },
-      { name: 'unit', label: 'Unit', value: 'each', span: 's4' },
+      { name: 'unit', label: 'Unit', value: 'each', list: 'dl-units', span: 's4' },
       { name: 'group', label: 'Group', type: 'select', options: GROUPS, value: 'Water & food', span: 's6' },
       { name: 'target', label: 'Required level (always hold)', type: 'number', required: true, span: 's6' },
       { name: 'location', label: 'Kept in', value: 'Disaster store', span: 's6' },
@@ -163,14 +163,20 @@
   async function editItem(id) {
     const i = store.get('stockItems', id);
     const v = await ui.form('Disaster stock — ' + i.name, [
-      { name: 'target', label: 'Required level (' + unitOf(i) + ')', type: 'number', value: target(i), required: true, span: 's6' },
+      { name: 'target', label: 'Required level', type: 'number', value: target(i), required: true, span: 's6' },
+      { name: 'unit', label: 'Unit', value: i.unit || 'each', list: 'dl-units', required: true, span: 's6', hint: 'Pick from the list or type your own' },
       { name: 'group', label: 'Group', type: 'select', options: GROUPS, value: i.disasterGroup || 'Other', span: 's6' },
       { name: 'location', label: 'Kept in', value: i.location || 'Disaster store', span: 's6' },
       { name: 'remove', label: 'Remove', type: 'checkbox', checkLabel: 'No longer part of disaster stock', span: 's6' }
     ], { ok: 'Save' });
     if (!v) return;
     if (v.remove) { store.upsert('stockItems', { id, disaster: false }); ui.toast(i.name + ' removed from disaster stock (still in Inventory)'); }
-    else { store.upsert('stockItems', { id, disasterTarget: util.num(v.target), reorderLevel: util.num(v.target), disasterGroup: v.group, location: v.location }); ui.toast('Saved'); }
+    else {
+      const unit = String(v.unit || '').trim() || i.unit || 'each', newUnit = unit !== (i.unit || 'each');
+      if (newUnit && util.num(i.onHand) > 0 && !(await ui.confirm('Change the unit from <b>' + esc(i.unit || 'each') + '</b> to <b>' + esc(unit) + '</b>?<br><br>The ' + util.num(i.onHand) + ' in stock will then read as <b>' + util.num(i.onHand) + ' ' + esc(unit) + '</b>. If the count is different in the new unit, correct it afterwards in Inventory → Adjust stock (reason “Count correction”).', { ok: 'Change unit' }))) return;
+      store.upsert('stockItems', { id, unit, disasterTarget: util.num(v.target), reorderLevel: util.num(v.target), disasterGroup: v.group, location: v.location }); ui.toast('Saved');
+      if (newUnit) Proc.audit('Disaster Stock', i.name + ' — unit ' + (i.unit || 'each') + ' → ' + unit, id);
+    }
     Proc.audit('Disaster Stock', i.name + (v.remove ? ' removed from disaster stock' : ' — required level ' + util.num(v.target)), id);
     router.refresh();
   }
