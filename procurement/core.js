@@ -1576,6 +1576,7 @@
     window.__procPickLists = true;
     document.addEventListener('focusin', e => {
       const t = e.target; if (!t || t.tagName !== 'INPUT' || !PICK_LISTS[t.getAttribute('list')] || t.readOnly || t.disabled) return;
+      if (/units$/.test(t.getAttribute('list'))) { try { ui.fillUnitList(t.getAttribute('list'), t.value); } catch (x) { /* ignore */ } }
       if (!t.value) return;
       t.dataset.was = t.value; t.dataset.ph = t.placeholder || ''; t.placeholder = t.value; t.value = '';
     });
@@ -1585,6 +1586,20 @@
       t.placeholder = t.dataset.ph || ''; delete t.dataset.was; delete t.dataset.ph;
     });
   }
+  /** Every unit of measure box offers the standard units plus every unit already used on a stock item,
+      order or requisition line, so any unit can be picked again (and any new one typed). */
+  ui.fillUnitList = function (id, current) {
+    let dl = document.getElementById(id); if (!dl) { dl = document.createElement('datalist'); dl.id = id; document.body.appendChild(dl); }
+    const have = new Set([...dl.querySelectorAll('option')].map(o => o.value.toLowerCase())), add = [];
+    const put = u => { u = String(u || '').trim(); if (u && u.length <= 20 && !have.has(u.toLowerCase())) { have.add(u.toLowerCase()); add.push(u); } };
+    (K.UNITS || []).forEach(put);
+    ['each', 'box', 'pk', 'pack', 'case', 'ctn', 'ream', 'roll', 'pair', 'set', 'bottle', 'jar', 'tin', 'tube', 'vial', 'bag', 'gallon', 'gal', 'litre', 'kg', 'lb', 'doz', 'dozen', 'tray', 'tub', 'bucket', 'jug', 'sleeve', 'sheet', 'pad', 'book', 'drum', 'lot'].forEach(put);
+    const lines = (coll, key) => { try { store.list(coll).forEach(r => (r[key] || []).forEach(l => put(l && l.unit))); } catch (x) { /* not in this system */ } };
+    try { store.list('stockItems').forEach(i => put(i.unit)); } catch (x) { /* not in this system */ }
+    lines('purchaseOrders', 'items'); lines('requisitions', 'items');
+    put(current);
+    if (add.length) dl.insertAdjacentHTML('beforeend', add.map(u => '<option value="' + util.esc(u) + '">').join(''));
+  };
   /** Ask for a few fields. fields: [{name, label, type, value, options, required, hint, span}] → Promise<object|null> */
   ui.form = function (title, fields, o) {
     o = o || {};
