@@ -44,7 +44,7 @@
     return moves;
   }
   const lineTotal = s => (s.lines || []).length;
-  const issuedValue = s => util.sum(store.filter('stockMoves', m => m.issueId === s.id), m => Math.abs(m.value));
+  const issuedValue = s => Math.abs(util.sum(store.filter('stockMoves', m => m.issueId === s.id), m => util.num(m.value)));
 
   /* ================================================================ LISTS
      Four separate pages: Requisitions (departments' requests), Issues (stock issued on a
@@ -297,6 +297,8 @@
     let primary = '';
     if (editable) primary = '<button class="btn primary" data-a="approve">' + ui.icon('check', 'sm') + 'Approve</button>';
     else if (issuable) primary = '<button class="btn primary" data-a="issue">' + ui.icon('arrow-up-right', 'sm') + 'Issue stock</button>';
+    const correctable = ISSUED_STATUSES.indexOf(s.status) >= 0 && !viewOnly();
+    if (correctable) primary = '<button class="btn" data-a="edit">' + ui.icon('edit', 'sm') + 'Edit issue</button>' + primary;
     el.innerHTML = ui.pageHead({ back: ISSUED_STATUSES.indexOf(s.status) >= 0 ? { label: 'Issue Items', href: '#/issued' } : { label: 'Requisitions', href: '#/issues' }, title: s.number, badge: C.sivBadge(s.status),
       sub: esc(s.department || '') + ' · requested by ' + esc(s.requestedBy || '') + ' · ' + util.dateLong(s.date) + (s.priority && s.priority !== 'Normal' ? ' · <b>' + esc(s.priority) + '</b>' : ''),
       actions: '<button class="btn" data-a="print">' + ui.icon('printer', 'sm') + 'Issue voucher</button>' + primary + '<button class="btn icon" data-a="more" title="More">' + ui.icon('more') + '</button>' }) +
@@ -312,8 +314,8 @@
       '<div class="stack"><div class="card"><div class="card-h"><h3>Details</h3></div><div class="card-b"><dl class="kv tight">' +
       '<dt>Department</dt><dd>' + esc(s.department || '—') + '</dd><dt>Requested by</dt><dd>' + esc(s.requestedBy || '—') + '</dd><dt>Priority</dt><dd>' + esc(s.priority || 'Normal') + '</dd>' +
       '<dt>Approved by</dt><dd>' + esc(s.approvedBy || '—') + (s.approvedAt ? ' · ' + util.date(s.approvedAt) : '') + '</dd><dt>Issued by</dt><dd>' + esc(s.issuedBy || '—') + (s.issuedAt ? ' · ' + util.date(s.issuedAt) : '') + '</dd>' +
-      '<dt>Received by</dt><dd>' + esc(s.receivedBy || '—') + '</dd><dt>Issued value</dt><dd>' + util.money(util.sum(moves, m => Math.abs(m.value))) + '</dd>' + (s.notes ? '<dt>Notes</dt><dd>' + esc(s.notes) + '</dd>' : '') + '</dl></div></div>' +
-      (moves.length ? '<div class="card"><div class="card-h"><h3>Stock movements</h3></div><div class="card-b flush"><table class="table compact"><tbody>' + moves.map(m => '<tr><td><div class="t-title">' + esc(m.itemName) + '</div><div class="t-sub">' + util.date(m.date) + (m.batchNo ? ' · batch ' + esc(m.batchNo) : '') + '</div></td><td class="num nowrap">' + m.qty + ' ' + esc(m.unit || '') + '<div class="t-sub">' + util.money(Math.abs(m.value)) + '</div></td></tr>').join('') + '</tbody></table></div></div>' : '') +
+      '<dt>Received by</dt><dd>' + esc(s.receivedBy || '—') + '</dd><dt>Issued value</dt><dd>' + util.money(Math.abs(util.sum(moves, m => util.num(m.value)))) + '</dd>' + (s.notes ? '<dt>Notes</dt><dd>' + esc(s.notes) + '</dd>' : '') + '</dl></div></div>' +
+      (moves.length ? '<div class="card"><div class="card-h"><h3>Stock movements</h3></div><div class="card-b flush"><table class="table compact"><tbody>' + moves.map(m => '<tr><td><div class="t-title">' + esc(m.itemName) + '</div><div class="t-sub">' + util.date(m.date) + (m.batchNo ? ' · batch ' + esc(m.batchNo) : '') + (m.correction ? ' · correction' : '') + '</div></td><td class="num nowrap">' + m.qty + ' ' + esc(m.unit || '') + '<div class="t-sub">' + util.money(Math.abs(m.value)) + '</div></td></tr>').join('') + '</tbody></table></div></div>' : '') +
       '</div></div>';
     const act = a => el.querySelector('[data-a="' + a + '"]');
     act('print').onclick = () => printSIV(s.id);
@@ -324,14 +326,141 @@
       Proc.audit('Approve Requisition', s.number + ' — ' + s.department, s.id); ui.toast(s.number + ' approved'); router.refresh();
     };
     if (act('issue')) act('issue').onclick = () => issueDialog(s.id);
+    if (act('edit')) act('edit').onclick = () => editIssued(s.id);
     act('more').onclick = e => ui.menu(e.currentTarget, [
       editable ? { label: 'Reject', icon: 'x', onClick: () => closeReq(s, 'Rejected') } : null,
       editable || issuable ? { label: 'Cancel requisition', icon: 'x', onClick: () => closeReq(s, 'Cancelled') } : null,
+      correctable ? { label: 'Edit issue', icon: 'edit', onClick: () => editIssued(s.id) } : null,
       s.status === 'Issued' || s.status === 'Part issued' ? { label: 'Record who received it', icon: 'user', onClick: async () => { const v = await ui.form('Received by department', [{ name: 'receivedBy', label: 'Name of person who collected', value: s.receivedBy || '', required: true }]); if (v) { store.upsert('stockIssues', { id: s.id, receivedBy: v.receivedBy }); router.refresh(); } } } : null,
       s.lines.some(l => l.itemId) ? { label: 'Duplicate as new requisition', icon: 'copy', onClick: () => { const c = store.upsert('stockIssues', { number: 'SIV-' + String(store.next('siv')).padStart(4, '0'), date: util.today(), department: s.department, requestedBy: s.requestedBy, priority: s.priority, notes: s.notes, status: 'Requested', lines: s.lines.filter(l => l.itemId).map(l => ({ itemId: l.itemId, itemCode: l.itemCode, itemName: l.itemName, unit: l.unit, qtyRequested: l.qtyRequested, qtyApproved: null, qtyIssued: 0, batches: [] })) }); router.go('issues/' + c.id); } } : null,
       !moves.length ? { sep: true } : null,
       !moves.length ? { label: 'Delete', icon: 'trash', danger: true, onClick: async () => { if (await ui.confirm('Delete ' + esc(s.number) + '?', { danger: true, ok: 'Delete' })) { store.remove('stockIssues', s.id); Proc.audit('Delete Requisition', s.number, s.id); router.go('issues'); } } } : null
     ].filter(Boolean));
+  }
+
+  const viewOnly = () => !!(window.MPHViewOnly && window.MPHViewOnly.on);
+  /** Correct an issue voucher that has already been issued: who/when/department, the quantity issued on
+      each line (more is taken from stock earliest expiry first; less goes back into the batches it came
+      from), lines removed or added. Every change is a stock movement on the voucher, so the ledger,
+      balances and reports stay right and the history shows what was corrected. */
+  const mergeBatches = list => { const out = []; list.forEach(b => { const x = out.find(o => (o.batchNo || '') === (b.batchNo || '') && (o.expiryDate || '') === (b.expiryDate || '')); if (x) x.qty = util.round2(util.num(x.qty) + util.num(b.qty)); else out.push(Object.assign({}, b)); }); return out; };
+  function editIssued(id) {
+    const s = store.get('stockIssues', id); if (!s) return;
+    const dl = itemsDatalist();
+    const appr = l => util.num(l.qtyApproved !== null && l.qtyApproved !== undefined ? l.qtyApproved : l.qtyRequested);
+    const issuedOnDate = s.issuedAt || s.date || util.today();
+    const lineRow = (l, i) => {
+      const it = store.get('stockItems', l.itemId) || {};
+      const linked = !!l.itemId;
+      return '<tr data-row="' + i + '"><td><div class="t-title">' + esc(l.itemName || '') + '</div><div class="t-sub">' + esc([l.itemCode, l.unit, linked ? util.num(it.onHand) + ' on hand' : 'not linked to a stock item'].filter(Boolean).join(' · ')) + '</div></td>' +
+        '<td class="num">' + util.int(util.num(l.qtyIssued)) + '</td>' +
+        '<td class="num"><input class="input sm num" type="number" min="0" step="any" data-q value="' + esc(util.num(l.qtyIssued)) + '" style="width:100px"' + (linked ? '' : ' disabled') + '></td>' +
+        '<td class="num"><button type="button" class="btn icon sm" data-rm title="Remove this line (its stock goes back)">' + ui.icon('trash', 'sm') + '</button></td></tr>';
+    };
+    const deptList = (() => { const set = new Set(); store.list('stockIssues').forEach(x => { if (x.department) set.add(x.department); }); return [...set].sort(); })();
+    let dd = document.getElementById('dl-si-depts'); if (!dd) { dd = document.createElement('datalist'); dd.id = 'dl-si-depts'; document.body.appendChild(dd); }
+    dd.innerHTML = deptList.map(d => '<option value="' + esc(d) + '">').join('');
+    ui.modal({
+      title: 'Edit issue — ' + s.number, size: 'lg', sticky: true,
+      body: '<p class="muted small mb-2">Change what was issued. Issuing more takes stock earliest expiry first; issuing less (or removing a line) puts the stock back. Each change is kept in the item’s stock card as a correction on ' + esc(s.number) + '.</p>' +
+        '<div class="form-grid mb-2"><div class="field s6"><label>Department</label><input name="department" list="dl-si-depts" value="' + esc(s.department || '') + '"></div>' +
+        '<div class="field s6"><label>Requested by</label><input name="requestedBy" value="' + esc(s.requestedBy || '') + '"></div>' +
+        '<div class="field s4"><label>Issued by</label><input name="issuedBy" value="' + esc(s.issuedBy || '') + '"></div>' +
+        '<div class="field s4"><label>Received by</label><input name="receivedBy" value="' + esc(s.receivedBy || '') + '"></div>' +
+        '<div class="field s4"><label>Issue date</label><input type="date" name="issuedAt" value="' + esc(issuedOnDate) + '"></div>' +
+        '<div class="field s12"><label>Notes</label><input name="notes" value="' + esc(s.notes || '') + '"></div></div>' +
+        '<div class="table-wrap"><table class="table compact si-lines"><thead><tr><th>Item</th><th class="num">Issued</th><th class="num" style="width:120px">Should be</th><th></th></tr></thead><tbody data-lines>' +
+        s.lines.map(lineRow).join('') + '</tbody></table></div>' +
+        '<div class="row mt-2" style="gap:8px;align-items:flex-end;flex-wrap:wrap"><div class="field" style="flex:1;min-width:220px;margin:0"><label>Add an item</label><input data-add list="' + dl + '" placeholder="Scan or type the item code or name" autocomplete="off"></div>' +
+        '<div class="field" style="width:110px;margin:0"><label>Qty</label><input data-addq type="number" min="0" step="any"></div><button type="button" class="btn" data-addbtn>' + ui.icon('plus', 'sm') + 'Add</button></div>',
+      onOpen: m => {
+        const tb = m.querySelector('[data-lines]');
+        const bindRm = tr => { const b = tr.querySelector('[data-rm]'); if (b) b.onclick = () => { const q = tr.querySelector('[data-q]'); if (tr.dataset.row === undefined || tr.dataset.row === '') { tr.remove(); return; } if (q.disabled) { tr.dataset.removed = '1'; tr.style.opacity = .4; return; } q.value = 0; tr.dataset.removed = '1'; tr.style.opacity = .4; }; };
+        tb.querySelectorAll('tr').forEach(bindRm);
+        m.querySelector('[data-addbtn]').onclick = () => {
+          const inp = m.querySelector('[data-add]'), qi = m.querySelector('[data-addq]');
+          const it = resolveItem(inp.value); const q = util.num(qi.value);
+          if (!it) return ui.toast('Pick an item from the list (or scan its code).', 'warning');
+          if (!(q > 0)) return ui.toast('Enter the quantity issued.', 'warning');
+          const tr = document.createElement('tr'); tr.dataset.newItem = it.id;
+          tr.innerHTML = '<td><div class="t-title">' + esc(it.name) + '</div><div class="t-sub">' + esc([it.code, it.unit, util.num(it.onHand) + ' on hand', 'new line'].join(' · ')) + '</div></td><td class="num">0</td>' +
+            '<td class="num"><input class="input sm num" type="number" min="0" step="any" data-q value="' + esc(q) + '" style="width:100px"></td><td class="num"><button type="button" class="btn icon sm" data-rm title="Remove">' + ui.icon('trash', 'sm') + '</button></td>';
+          tb.appendChild(tr); tr.querySelector('[data-rm]').onclick = () => tr.remove();
+          inp.value = ''; qi.value = ''; inp.focus();
+        };
+      },
+      actions: [{ label: 'Cancel', kind: 'ghost' }, { label: 'Save changes', kind: 'primary', icon: 'check', onClick: (close, m) => {
+        const f = ui.formData(m.querySelector('.form-grid'));
+        const fresh = store.get('stockIssues', id);
+        const lines = fresh.lines.map(l => Object.assign({}, l, { batches: (l.batches || []).map(b => Object.assign({}, b)) }));
+        const plan = [];   // { i (line index) | it (new item), from, to }
+        m.querySelectorAll('[data-lines] tr').forEach(tr => {
+          const q = tr.querySelector('[data-q]');
+          if (tr.dataset.newItem) { const to = util.num(q.value); if (to > 0) plan.push({ it: store.get('stockItems', tr.dataset.newItem), from: 0, to }); return; }
+          const i = +tr.dataset.row, l = lines[i]; if (!l) return;
+          const to = tr.dataset.removed ? 0 : util.num(q.value), from = util.num(l.qtyIssued);
+          plan.push({ i, from, to, drop: !!tr.dataset.removed });
+        });
+        const keeps = plan.filter(p => !p.drop && (p.to > 0 || (p.i !== undefined && !lines[p.i].itemId)));
+        if (!keeps.length) { ui.toast('An issue voucher needs at least one item. To undo all of it, set the quantities back and use Cancel on the requisition instead.', 'warning'); return false; }
+        const date = f.issuedAt || issuedOnDate, dept = String(f.department || '').trim() || fresh.department;
+        const errs = []; let changed = 0;
+        store.batch(() => {
+          // the voucher's existing movements follow a new department / date
+          if (dept !== fresh.department || date !== (fresh.issuedAt || fresh.date)) {
+            store.filter('stockMoves', mv => mv.issueId === fresh.id).forEach(mv => {
+              const patch = { id: mv.id };
+              if (dept !== fresh.department) { patch.department = dept; if (mv.notes) patch.notes = String(mv.notes).replace('Issued to ' + fresh.department, 'Issued to ' + dept); }
+              if (date !== (fresh.issuedAt || fresh.date) && !mv.correction) patch.date = date;
+              store.upsert('stockMoves', patch, { silent: true });
+            });
+            changed++;
+          }
+          const base = { date, department: dept, issueId: fresh.id, ref: fresh.number, correction: true };
+          plan.forEach(p => {
+            const delta = util.round2(p.to - p.from); if (!delta) return;
+            const l = p.i !== undefined ? lines[p.i] : null;
+            const item = l ? store.get('stockItems', l.itemId) : p.it;
+            if (!item) return;
+            try {
+              if (delta > 0) {
+                const mvs = postIssue(item, delta, Object.assign({}, base, { notes: 'Correction to ' + fresh.number + ' — ' + delta + ' more issued to ' + dept }));
+                const got = []; mvs.forEach(mv => (mv.batches || []).forEach(b => got.push(b)));
+                if (l) { l.qtyIssued = p.to; l.batches = mergeBatches(l.batches.concat(got)); }
+                else lines.push({ itemId: item.id, itemCode: item.code, itemName: item.name, unit: item.unit, qtyRequested: p.to, qtyApproved: p.to, qtyIssued: p.to, batches: got, addedOnEdit: true });
+              } else {
+                // back into the batches it came from, the last ones issued first
+                let back = -delta;
+                const cost = (() => { const mv = store.filter('stockMoves', x => x.issueId === fresh.id && x.itemId === item.id && x.qty < 0)[0]; return mv ? util.num(mv.unitCost) : undefined; })();
+                const note = 'Correction to ' + fresh.number + ' — ' + back + ' returned (issued in error)';
+                for (let k = l.batches.length - 1; k >= 0 && back > 1e-9; k--) {
+                  const b = l.batches[k]; const t = Math.min(util.num(b.qty), back); if (!(t > 0)) continue;
+                  domain.postStock(Object.assign({}, base, { itemId: item.id, type: 'Issue', qty: t, batchNo: b.batchNo || '', expiryDate: b.expiryDate || '', unitCost: cost, notes: note }), { silent: true });
+                  b.qty = util.round2(util.num(b.qty) - t); back = util.round2(back - t);
+                }
+                if (back > 1e-9) domain.postStock(Object.assign({}, base, { itemId: item.id, type: 'Issue', qty: back, unitCost: cost, notes: note }), { silent: true });
+                l.batches = l.batches.filter(b => util.num(b.qty) > 0);
+                l.qtyIssued = p.to;
+              }
+              if (l) l.qtyApproved = fresh.status === 'Issued' ? p.to : Math.max(appr(l), p.to);
+              changed++;
+              Proc.audit('Edit Issue', fresh.number + ' — ' + item.name + ': ' + p.from + ' → ' + p.to + ' ' + (item.unit || ''), fresh.id);
+            } catch (e) { errs.push(item.name + ': ' + e.message); }
+          });
+          const out = lines.filter((l, i) => { const p = plan.find(x => x.i === i); return !(p && p.drop && (util.num(l.qtyIssued) <= 0 || !l.itemId)); });
+          const done = out.every(l => util.num(l.qtyIssued) >= appr(l) - 1e-9);
+          const patch = { id, lines: out, department: dept, requestedBy: f.requestedBy, issuedBy: f.issuedBy, receivedBy: f.receivedBy, issuedAt: date, notes: f.notes, status: done ? 'Issued' : 'Part issued', editedAt: new Date().toISOString(), editedBy: domain.officer().name };
+          const before = ['department', 'requestedBy', 'issuedBy', 'receivedBy', 'notes'].some(k => String(fresh[k] || '') !== String(patch[k] || '')) || date !== (fresh.issuedAt || fresh.date) || out.length !== fresh.lines.length;
+          if (before) { changed++; Proc.audit('Edit Issue', fresh.number + ' — details updated', fresh.id); }
+          store.upsert('stockIssues', patch);
+        });
+        if (errs.length) ui.toast(errs.join(' · '), 'error');
+        if (!changed && !errs.length) { ui.toast('Nothing was changed.', 'info'); return; }
+        if (changed) ui.toast(fresh.number + ' updated');
+        router.refresh();
+        if (errs.length) return false;
+      } }]
+    });
   }
   async function closeReq(s, status) {
     const v = await ui.form(status === 'Rejected' ? 'Reject ' + s.number : 'Cancel ' + s.number, [{ name: 'reason', label: 'Reason', type: 'textarea', rows: 3, required: true }], { ok: status === 'Rejected' ? 'Reject' : 'Cancel requisition' });
