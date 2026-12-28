@@ -15042,6 +15042,43 @@
             return [];
         }
 
+        // ---- Field-by-field merge for the Form 7C and Addition forms ----------
+        // Each saved field carries the time it was last changed (_fts), so when two
+        // computers edit the same form, each field keeps its latest value and the
+        // other computer's changes are combined in, never thrown away.
+        const FORM_FIELD_SKIP = { id: 1, createdAt: 1, updatedAt: 1, _fts: 1 };
+        const _formSavedSnap = {};
+        function formSnapOf(f) {
+            const o = {};
+            Object.keys(f || {}).forEach(function(k) { if (!FORM_FIELD_SKIP[k]) o[k] = JSON.stringify(f[k]); });
+            return o;
+        }
+        function formRememberSaved(list) { (list || []).forEach(function(f) { if (f && f.id) _formSavedSnap[f.id] = formSnapOf(f); }); }
+        // Stamp the fields of this form that changed since it was last saved or merged.
+        function formStampChanged(f) {
+            if (!f || !f.id) return;
+            const now = new Date().toISOString(), prev = _formSavedSnap[f.id], cur = formSnapOf(f);
+            f._fts = f._fts || {};
+            Object.keys(cur).forEach(function(k) { if (!prev || prev[k] !== cur[k]) f._fts[k] = now; });
+            _formSavedSnap[f.id] = cur;
+        }
+        function formFieldMerge(local, cloud) {
+            const lt = function(f, k) { return (f._fts && f._fts[k]) || f.updatedAt || f.createdAt || ''; };
+            const out = Object.assign({}, local);
+            const keys = {};
+            Object.keys(local).concat(Object.keys(cloud)).forEach(function(k) { if (!FORM_FIELD_SKIP[k]) keys[k] = 1; });
+            const fts = Object.assign({}, local._fts || {});
+            Object.keys(keys).forEach(function(k) {
+                const a = lt(local, k), b = lt(cloud, k);
+                if (!(k in local) || (k in cloud && b > a)) { out[k] = cloud[k]; if (cloud._fts && cloud._fts[k]) fts[k] = cloud._fts[k]; }
+            });
+            out._fts = fts;
+            const ua = local.updatedAt || '', ub = cloud.updatedAt || '';
+            out.updatedAt = ub > ua ? ub : ua;
+            out.createdAt = local.createdAt || cloud.createdAt;
+            return out;
+        }
+
         // Merge Form 7C forms from a cloud backup into local storage.
         // Union by form id; for a form present in both, the newer updatedAt wins.
         // Forms only in the cloud are added. Refreshes the page if it is showing.
@@ -15066,14 +15103,13 @@
                 if (!existing) {
                     byId[norm.id] = norm;
                 } else {
-                    // Newer wins by updatedAt (fall back to createdAt).
-                    const a = existing.updatedAt || existing.createdAt || '';
-                    const b = norm.updatedAt || norm.createdAt || '';
-                    if (b > a) byId[norm.id] = norm;
+                    // Field by field: each field keeps its latest value.
+                    byId[norm.id] = formFieldMerge(existing, norm);
                 }
             });
 
             const merged = Object.keys(byId).map(function(k) { return byId[k]; });
+            formRememberSaved(merged);
             if (typeof form7cForms !== 'undefined') form7cForms = merged;
             try { localStorage.setItem(FORM7C_FORMS_KEY, JSON.stringify(merged)); } catch (e) { /* ignore */ }
             try { if (typeof _dbSet === 'function') _dbSet(FORM7C_FORMS_KEY, merged); } catch (e) { /* ignore */ }
@@ -21288,6 +21324,7 @@
             const active = form7cForms.find(function(f) { return f.id === activeId; });
             form7cData = active || form7cForms[form7cForms.length - 1];
             form7cActiveId = form7cData.id;
+            formRememberSaved(form7cForms);
         }
 
         // Persist the whole collection + active pointer, and flag cloud sync.
@@ -21306,7 +21343,7 @@
 
         // Called by every field edit: stamp the active form and persist everything.
         function form7cSave() {
-            if (form7cData) form7cData.updatedAt = new Date().toISOString();
+            if (form7cData) { form7cData.updatedAt = new Date().toISOString(); formStampChanged(form7cData); }
             form7cSaveAll();
         }
 
@@ -22034,6 +22071,7 @@
             const active = faaForms.find(function(f) { return f.id === activeId; });
             faaData = active || faaForms[faaForms.length - 1];
             faaActiveId = faaData.id;
+            formRememberSaved(faaForms);
         }
 
         // Persist the whole collection + active pointer, and flag cloud sync.
@@ -22050,7 +22088,7 @@
         }
 
         function faaSave() {
-            if (faaData) faaData.updatedAt = new Date().toISOString();
+            if (faaData) { faaData.updatedAt = new Date().toISOString(); formStampChanged(faaData); }
             faaSaveAll();
         }
 
@@ -23325,13 +23363,13 @@
                 if (!existing) {
                     byId[norm.id] = norm;
                 } else {
-                    const a = existing.updatedAt || existing.createdAt || '';
-                    const b = norm.updatedAt || norm.createdAt || '';
-                    if (b > a) byId[norm.id] = norm;
+                    // Field by field: each field keeps its latest value.
+                    byId[norm.id] = faaNormalizeForm(formFieldMerge(existing, norm));
                 }
             });
 
             const merged = Object.keys(byId).map(function(k) { return byId[k]; });
+            formRememberSaved(merged);
             faaForms = merged;
             try { localStorage.setItem(FAA_FORMS_KEY, JSON.stringify(merged)); } catch (e) { /* ignore */ }
             try { if (typeof _dbSet === 'function') _dbSet(FAA_FORMS_KEY, merged); } catch (e) { /* ignore */ }
@@ -23342,6 +23380,10 @@
                 if (!stillActive) {
                     faaData = faaForms[faaForms.length - 1];
                     faaActiveId = faaData.id;
+                } else {
+                    // Keep editing the merged copy: edits made after a sync must be saved too
+                    // (the open form used to stay on the old copy, so they were lost).
+                    faaData = stillActive;
                 }
             }
             const page = document.getElementById('page18');

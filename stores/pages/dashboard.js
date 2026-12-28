@@ -9,7 +9,13 @@
   /* ------------------------------------------------------------ helpers */
   const C = Proc.storesC = Proc.storesC || {};
   C.S = () => store.settings().stores || {};
-  C.items = () => store.list('stockItems').filter(i => i.status !== 'Inactive');
+  /* The Maintenance Department keeps its own store (stores/pages/maintenance.js): its items, issue
+     vouchers and movements are kept out of the general store's lists, figures and reports. */
+  C.isMaint = i => !!(i && i.maintenance);
+  C.maintIds = () => new Set(store.list('stockItems').filter(C.isMaint).map(i => i.id));
+  C.genMoves = () => { const ids = C.maintIds(); return ids.size ? store.list('stockMoves').filter(m => !ids.has(m.itemId)) : store.list('stockMoves'); };
+  C.genIssue = s => !!s && !s.maintenance;
+  C.items = () => store.list('stockItems').filter(i => i.status !== 'Inactive' && !i.maintenance);
   C.SIV_TONE = { Requested: 'warning', Approved: 'info', Issued: 'success', 'Part issued': 'purple', Rejected: 'danger', Cancelled: '' };
   C.sivBadge = s => ui.badge(s, C.SIV_TONE[s] !== undefined ? C.SIV_TONE[s] : '');
   C.openIssueStatuses = ['Requested', 'Approved', 'Part issued'];
@@ -51,7 +57,7 @@
   C.deptSelect = function (sel, value) {
     if (typeof window.mphPopulateDeptSelect === 'function') { try { window.mphPopulateDeptSelect(sel, { firstOption: { value: '', label: 'Select department' } }); } catch (e) { /* ignore */ } }
     if (sel.options.length <= 1) {
-      const seen = new Set(store.list('stockIssues').map(s => s.department).concat(store.list('stockMoves').map(m => m.department)).filter(Boolean));
+      const seen = new Set(store.list('stockIssues').filter(C.genIssue).map(s => s.department).concat(C.genMoves().map(m => m.department)).filter(Boolean));
       sel.innerHTML = '<option value="">Select department</option>' + Array.from(seen).sort().map(d => '<option>' + esc(d) + '</option>').join('');
     }
     if (value && !Array.from(sel.options).some(o => o.value === value)) sel.insertAdjacentHTML('beforeend', '<option>' + esc(value) + '</option>');
@@ -107,7 +113,7 @@
     const expired = ex.filter(x => x.daysLeft < 0);
     if (expired.length) out.push({ tone: 'danger', icon: 'clock', t: expired.length + ' expired ' + util.plural(expired.length, 'batch', 'batches') + ' still in stock', s: util.money(util.sum(expired, x => x.value)) + ' · write off or return', href: '#/reports?tab=expiry' });
     if (ex.length - expired.length) out.push({ tone: 'warning', icon: 'clock', t: (ex.length - expired.length) + ' ' + util.plural(ex.length - expired.length, 'batch', 'batches') + ' expiring within ' + (C.S().expiryWarnDays || 90) + ' days', s: ex.filter(x => x.daysLeft >= 0).slice(0, 3).map(x => x.item.name + ' (' + x.daysLeft + 'd)').join(', '), href: '#/reports?tab=expiry' });
-    const waiting = store.filter('stockIssues', s => C.openIssueStatuses.indexOf(s.status) >= 0);
+    const waiting = store.filter('stockIssues', s => C.genIssue(s) && C.openIssueStatuses.indexOf(s.status) >= 0);
     if (waiting.length) out.push({ tone: 'info', icon: 'clipboard', t: waiting.length + ' department ' + util.plural(waiting.length, 'requisition') + ' waiting', s: waiting.slice(0, 3).map(s => s.number + ' · ' + s.department).join(', '), href: '#/issues' });
     const rtn = store.filter('supplierReturns', r => r.status === 'Open');
     if (rtn.length) out.push({ tone: 'info', icon: 'undo', t: rtn.length + ' supplier ' + util.plural(rtn.length, 'return') + ' awaiting collection', s: rtn.slice(0, 3).map(r => (r.number || '') + ' · ' + domain.supplierName(r.supplierId)).join(', '), href: '#/inbound?tab=returns' });
@@ -130,7 +136,7 @@
     const low = items.filter(i => util.num(i.reorderLevel) > 0 && util.num(i.onHand) > 0 && util.num(i.onHand) <= util.num(i.reorderLevel));
     const out = items.filter(i => util.num(i.onHand) <= 0);
     const exp = C.expiring(util.num(S.expiryWarnDays || 90));
-    const waiting = store.filter('stockIssues', s => C.openIssueStatuses.indexOf(s.status) >= 0);
+    const waiting = store.filter('stockIssues', s => C.genIssue(s) && C.openIssueStatuses.indexOf(s.status) >= 0);
     const hour = new Date().getHours();
     const first = String(off.name || '').replace(/^(mr|mrs|ms|miss|dr)\.?\s+/i, '').split(' ')[0];
     const fresh = !items.length && !inb.length && !store.list('stockMoves').length;
@@ -168,6 +174,7 @@
       '<div class="card"><div class="card-h"><div><h3>Recent issues</h3></div><a class="small" href="#/issued">All issued items</a></div><div class="card-b flush" id="sdIss"></div></div></div>' +
       '</div><div class="stack">' +
       '<div class="card"><div class="card-h"><div><h3>Disaster stock</h3><div class="sub">Emergency reserve readiness</div></div><a class="small" href="#/disaster">Open</a></div><div class="card-b" id="sdDis"></div></div>' +
+      '<div class="card"><div class="card-h"><div><h3>Maintenance Department store</h3><div class="sub">Its own stock, issues and reports</div></div><a class="small" href="#/maintenance">Open</a></div><div class="card-b" id="sdMnt"></div></div>' +
       '<div class="card"><div class="card-h"><h3>Needs your attention</h3></div><ul class="sd-att" id="sdAtt"></ul></div>' +
       '<div class="card"><div class="card-h"><div><h3>Issued this month by department</h3><div class="sub">Value at average cost</div></div></div><div class="card-b" id="sdDept"></div></div>' +
       '</div></div>';
@@ -183,13 +190,22 @@
           '<div' + (ds.short.length ? ' class="text-danger"' : '') + '><b>' + ds.short.length + '</b> short' + (ds.expired.length ? ' · <b>' + ds.expired.length + '</b> with expired stock' : '') + (ds.exp.length ? ' · ' + ds.exp.length + ' to rotate' : '') + '</div>' +
           '<div class="muted">Last full check: ' + (ds.oldest ? util.date(ds.oldest.slice(0, 10)) : 'never') + '</div></div></div>';
     }
+    const mbox = el.querySelector('#sdMnt');
+    if (mbox) {
+      const ms = C.maintSummary ? C.maintSummary() : null;
+      mbox.innerHTML = !ms || !ms.items ? ui.empty('wrench', 'No maintenance items yet', 'Keep the Maintenance Department’s store here, apart from the General Store.', '<a class="btn sm primary" href="#/maintenance">' + ui.icon('plus', 'sm') + 'Set up the maintenance store</a>')
+        : '<div class="small" style="line-height:1.8"><div><b>' + util.int(ms.items) + '</b> items · <b>' + util.money(ms.value) + '</b> in stock</div>' +
+          '<div>Issued this month: <b>' + util.money(ms.issued) + '</b> on ' + util.int(ms.vouchers) + ' ' + util.plural(ms.vouchers, 'voucher') + '</div>' +
+          '<div' + (ms.low ? ' class="text-danger"' : '') + '><b>' + util.int(ms.low) + '</b> low or out of stock</div></div>' +
+          '<div style="display:flex;gap:8px;margin-top:10px"><a class="btn sm primary" href="#/maintenance">' + ui.icon('arrow-up-right', 'sm') + 'Issue items</a><a class="btn sm" href="#/maintenance?tab=record">Running record</a><a class="btn sm" href="#/maintenance?tab=reports">Reports</a></div>';
+    }
     // Attention
     const att = attention();
     el.querySelector('#sdAtt').innerHTML = att.length ? att.map(a => '<li><a href="' + esc(a.href) + '"><span class="ic ' + a.tone + '">' + ui.icon(a.icon, 'sm') + '</span><span style="min-width:0"><div class="t">' + esc(a.t) + '</div><div class="s">' + esc(a.s || '') + '</div></span><span class="go">' + ui.icon('chevron-right', 'sm') + '</span></a></li>').join('')
       : '<li>' + ui.empty('check', 'All clear', 'No overdue deliveries, shortages or expiring stock.') + '</li>';
 
     // Receipts vs issues by month
-    const moves = store.list('stockMoves');
+    const moves = C.genMoves();
     const months = C.monthKeys(6);
     const data = months.map(m => ({ m, r: util.sum(moves.filter(x => util.monthKey(x.date) === m && x.qty > 0 && (x.type === 'Receipt' || x.type === 'Opening')), x => x.value), i: Math.abs(util.sum(moves.filter(x => util.monthKey(x.date) === m && x.type === 'Issue'), x => x.value)) }));
     const max = Math.max.apply(null, data.map(d => Math.max(d.r, d.i)).concat([1]));
@@ -208,7 +224,7 @@
     el.querySelector('#sdGrn').innerHTML = grns.length ? '<table class="table compact"><tbody>' + grns.map(d => { const po = store.get('purchaseOrders', d.poId) || {}; return '<tr class="click" data-href="#/grn/' + esc(d.id) + '"><td><div class="t-title">' + esc(d.grn || 'GRN') + '</div><div class="t-sub">PO ' + esc(po.poNumber || '—') + ' · ' + esc(po.supplierName || domain.supplierName(d.supplierId)) + '</div></td><td class="right nowrap small">' + util.date(d.date) + (d.recordedIn === 'procurement' && !d.stocked ? '<div>' + ui.badge('To put away', 'purple') + '</div>' : '') + '</td></tr>'; }).join('') + '</tbody></table>'
       : ui.empty('truck', 'No goods received yet');
     // Recent issues
-    const sivs = store.list('stockIssues').slice().sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 6);
+    const sivs = store.list('stockIssues').filter(C.genIssue).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 6);
     el.querySelector('#sdIss').innerHTML = sivs.length ? '<table class="table compact"><tbody>' + sivs.map(s => '<tr class="click" data-href="#/issues/' + esc(s.id) + '"><td><div class="t-title">' + esc(s.number) + '</div><div class="t-sub">' + esc(s.department || '') + ' · ' + (s.lines || []).length + ' ' + util.plural((s.lines || []).length, 'line') + '</div></td><td class="right">' + C.sivBadge(s.status) + '</td></tr>').join('') + '</tbody></table>'
       : ui.empty('clipboard', 'No issues yet');
     el.querySelectorAll('tr[data-href]').forEach(tr => tr.onclick = () => { location.hash = tr.dataset.href; });

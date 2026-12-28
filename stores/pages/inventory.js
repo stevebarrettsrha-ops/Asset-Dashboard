@@ -336,7 +336,7 @@
   }
 
   function renderList(el) {
-    const all = items();
+    const all = items().filter(i => !i.maintenance);   // the Maintenance store keeps its own list
     const act = all.filter(i => i.status !== 'Inactive');
     const warn = util.num(S().expiryWarnDays || 90);
     const exp = act.filter(i => { const d = nearestExpiry(i); return d && util.daysBetween(util.today(), d) < 0; });
@@ -408,11 +408,11 @@
     const it = store.get('stockItems', id);
     if (!it) { el.innerHTML = ui.empty('box', 'Item not found', 'It may have been merged or deleted.', '<a class="btn" href="#/inventory">Back to inventory</a>'); return; }
     tab = TABS.some(t => t[0] === tab) ? tab : 'card';
-    ui.setCrumbs(['Inventory', it.code]);
+    ui.setCrumbs([it.maintenance ? 'Maintenance Store' : 'Inventory', it.code]);
     const cover = daysOfCover(it);
     const onOrder = onOrderFor(it);
     const st = stateOf(it);
-    el.innerHTML = ui.pageHead({ back: { label: 'Inventory', href: '#/inventory' }, title: it.name, badge: stateChip(it),
+    el.innerHTML = ui.pageHead({ back: it.maintenance ? { label: 'Maintenance Store', href: '#/maintenance' } : { label: 'Inventory', href: '#/inventory' }, title: it.name, badge: stateChip(it),
       sub: '<span class="mono">' + esc(it.code) + '</span> · ' + esc(it.category || 'General') + ' · ' + esc(it.location || 'No location') + ' · issued in ' + esc(it.unit || 'each') + (it.trackExpiry ? ' · batch & expiry tracked' : ''),
       actions: '<button class="btn" data-a="print">' + ui.icon('printer', 'sm') + 'Bin card</button><button class="btn" data-a="edit">' + ui.icon('edit', 'sm') + 'Edit</button><button class="btn primary" data-a="adjust">' + ui.icon('refresh', 'sm') + 'Adjust stock</button><button class="btn icon" data-a="more" title="More">' + ui.icon('more') + '</button>' }) +
       (st.label === 'Reorder' || st.label === 'Out of stock' ? '<div class="alert ' + (st.label === 'Out of stock' ? 'danger' : 'warning') + ' mb-2">' + ui.icon('alert') + '<div><div class="t">' + (st.label === 'Out of stock' ? 'Out of stock' : 'At or below the reorder level') + '</div>' +

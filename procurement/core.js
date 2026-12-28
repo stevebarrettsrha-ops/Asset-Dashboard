@@ -1317,6 +1317,8 @@
     { coll: 'stockItems', field: 'code', re: /^STK-(\d+)$/, counter: 'itm', fmt: n => 'STK-' + String(n).padStart(4, '0') },
     { coll: 'stockItems', field: 'code', re: /^DST-(\d+)$/, counter: 'dst', fmt: n => 'DST-' + String(n).padStart(3, '0') },
     { coll: 'stockItems', field: 'code', re: /^GRO-(\d+)$/, counter: 'gro', fmt: n => 'GRO-' + String(n).padStart(3, '0') },
+    { coll: 'stockItems', field: 'code', re: /^MNT-(\d+)$/, counter: 'mnt', fmt: n => 'MNT-' + String(n).padStart(3, '0') },
+    { coll: 'stockIssues', field: 'number', re: /^MIV-(\d+)$/, counter: 'miv', fmt: n => 'MIV-' + String(n).padStart(4, '0') },
     { coll: 'stockIssues', field: 'number', re: /^SIV-(\d+)$/, counter: 'siv', fmt: n => 'SIV-' + String(n).padStart(4, '0') },
     { coll: 'stockCounts', field: 'number', re: /^CNT-(\d+)$/, counter: 'cnt', fmt: n => 'CNT-' + String(n).padStart(4, '0') },
     { coll: 'requisitions', field: 'number', re: /^REQ-(\d+)$/, counter: 'req', fmt: n => 'REQ-' + n }
@@ -1460,6 +1462,7 @@
     'arrow-down-left': '<path d="M17 7 7 17"/><path d="M17 17H7V7"/>',
     clipboardCheck: '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/>',
+    wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
     barcode: '<path d="M3 5v14"/><path d="M8 5v14"/><path d="M12 5v14"/><path d="M17 5v14"/><path d="M21 5v14"/>'
   };
   ui.icon = (name, cls) => '<svg class="i ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || ICONS.file) + '</svg>';

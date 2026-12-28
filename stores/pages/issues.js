@@ -59,8 +59,8 @@
     const n = {
       inbound: (() => { try { return new Set(domain.inbound({}).filter(r => r.type !== 'Service').map(r => r.po.id)).size; } catch (e) { return 0; } })(),
       received: store.filter('deliveries', d => !d.voided && (d.date || '').slice(0, 7) === month).length,
-      issues: store.filter('stockIssues', s => C.openIssueStatuses.indexOf(s.status) >= 0).length,
-      issued: store.filter('stockIssues', s => ISSUED_STATUSES.indexOf(s.status) >= 0).length,
+      issues: store.filter('stockIssues', s => C.genIssue(s) && C.openIssueStatuses.indexOf(s.status) >= 0).length,
+      issued: store.filter('stockIssues', s => C.genIssue(s) && ISSUED_STATUSES.indexOf(s.status) >= 0).length,
       reorder: C.reorderRows().length,
       orders: store.filter('requisitions', r => r.source === 'stores').length,
       grocery: (C.groceryLists ? C.groceryLists().filter(r => (r.groceryMonth || '') === month).length : 0),
@@ -106,7 +106,7 @@
     // Old links to the tabs of the former combined page.
     if (q.tab === 'reorder') { location.replace('#/reorder'); return; }
     if (q.tab === 'sent') { location.replace('#/orders'); return; }
-    const all = store.filter('stockIssues', s => REQ_STATUSES.indexOf(s.status) >= 0);
+    const all = store.filter('stockIssues', s => C.genIssue(s) && REQ_STATUSES.indexOf(s.status) >= 0);
     el.innerHTML = ui.pageHead({ title: 'Requisitions', sub: 'Departments’ requests for stock — approve them, then issue on a Stores Issue Voucher.',
       actions: '<a class="btn primary" href="#/issues/new">' + ui.icon('plus', 'sm') + 'New requisition</a>' }) + pageLinks('issues') + '<div id="siBody"></div>';
     sivTable(el.querySelector('#siBody'), all, {
@@ -120,7 +120,7 @@
 
   /** Issues: stock that has gone out on a Stores Issue Voucher. */
   function renderIssued(el) {
-    const all = store.filter('stockIssues', s => ISSUED_STATUSES.indexOf(s.status) >= 0);
+    const all = store.filter('stockIssues', s => C.genIssue(s) && ISSUED_STATUSES.indexOf(s.status) >= 0);
     const month = util.today().slice(0, 7);
     const thisMonth = all.filter(s => issuedOn(s).slice(0, 7) === month);
     el.innerHTML = ui.pageHead({ title: 'Issue Items', sub: 'Stock issued to departments on a Stores Issue Voucher (earliest expiry first).',
@@ -289,7 +289,7 @@
   function renderDetail(el, id) {
     const s = store.get('stockIssues', id);
     if (!s) { el.innerHTML = ui.empty('clipboard', 'Requisition not found', '', '<a class="btn" href="#/issues">Back</a>'); return; }
-    ui.setCrumbs(['Issues & Requisitions', s.number]);
+    ui.setCrumbs([s.maintenance ? 'Maintenance Store' : 'Issues & Requisitions', s.number]);
     const step = s.status === 'Requested' ? 0 : s.status === 'Approved' ? 1 : s.status === 'Part issued' ? 1 : s.status === 'Issued' ? 3 : 0;
     const editable = s.status === 'Requested';
     const issuable = (s.status === 'Approved' || s.status === 'Part issued') && s.lines.some(l => l.itemId);
@@ -299,7 +299,7 @@
     else if (issuable) primary = '<button class="btn primary" data-a="issue">' + ui.icon('arrow-up-right', 'sm') + 'Issue stock</button>';
     const correctable = ISSUED_STATUSES.indexOf(s.status) >= 0 && !viewOnly();
     if (correctable) primary = '<button class="btn" data-a="edit">' + ui.icon('edit', 'sm') + 'Edit issue</button>' + primary;
-    el.innerHTML = ui.pageHead({ back: ISSUED_STATUSES.indexOf(s.status) >= 0 ? { label: 'Issue Items', href: '#/issued' } : { label: 'Requisitions', href: '#/issues' }, title: s.number, badge: C.sivBadge(s.status),
+    el.innerHTML = ui.pageHead({ back: s.maintenance ? { label: 'Maintenance Store', href: '#/maintenance?tab=record' } : ISSUED_STATUSES.indexOf(s.status) >= 0 ? { label: 'Issue Items', href: '#/issued' } : { label: 'Requisitions', href: '#/issues' }, title: s.number, badge: C.sivBadge(s.status),
       sub: esc(s.department || '') + ' · requested by ' + esc(s.requestedBy || '') + ' · ' + util.dateLong(s.date) + (s.priority && s.priority !== 'Normal' ? ' · <b>' + esc(s.priority) + '</b>' : ''),
       actions: '<button class="btn" data-a="print">' + ui.icon('printer', 'sm') + 'Issue voucher</button>' + primary + '<button class="btn icon" data-a="more" title="More">' + ui.icon('more') + '</button>' }) +
       (s.status === 'Rejected' || s.status === 'Cancelled' ? '' : '<div class="card mb-3"><div class="card-b">' + ui.stepper(['Requested', 'Approved', 'Issued', 'Received by department'], step) + '</div></div>') +
@@ -526,9 +526,9 @@
     try {
       const doc = kit.newDoc(); const { w } = kit.pageSize(doc); const M = 40; let y = kit.top;
       const clean = kit.clean;
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(17); doc.setTextColor.apply(doc, kit.BLUE); doc.text('STORES ISSUE VOUCHER', M, y + 16);
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor.apply(doc, kit.GREY); doc.text(clean(C.S().storeName || 'General Stores'), M, y + 30);
-      const facts = [['SIV No.', s.number], ['Date', util.date(s.date)], ['Department', s.department || ''], ['Priority', s.priority || 'Normal'], ['Status', s.status]];
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(17); doc.setTextColor.apply(doc, kit.BLUE); doc.text(s.maintenance ? 'MAINTENANCE ISSUE VOUCHER' : 'STORES ISSUE VOUCHER', M, y + 16);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor.apply(doc, kit.GREY); doc.text(clean(s.maintenance ? 'Maintenance Department Store' : (C.S().storeName || 'General Stores')), M, y + 30);
+      const facts = [[s.maintenance ? 'Voucher No.' : 'SIV No.', s.number], ['Date', util.date(s.date)], ['Department', s.department || ''], ['Priority', s.priority || 'Normal'], ['Status', s.status]];
       let fy = y + 2;
       facts.forEach(([k, v]) => { doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor.apply(doc, kit.GREY); doc.text(k.toUpperCase(), w - M - 220, fy + 8); doc.setFont('helvetica', 'bold'); doc.setTextColor.apply(doc, kit.INK); kit.fitSize(doc, clean(v), 150, 10, 7); doc.text(clean(v), w - M, fy + 8, { align: 'right' }); fy += 14; });
       y = fy + 10;
@@ -551,7 +551,7 @@
         doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor.apply(doc, kit.GREY); doc.text('Date: ____________', x, y + 34);
       });
       kit.finish(doc, { side: false, watermark: s.status === 'Cancelled' || s.status === 'Rejected' ? s.status.toUpperCase() : (s.status === 'Requested' ? 'NOT APPROVED' : '') });
-      doc.setProperties({ title: 'Stores Issue Voucher ' + s.number });
+      doc.setProperties({ title: (s.maintenance ? 'Maintenance Issue Voucher ' : 'Stores Issue Voucher ') + s.number });
       return Promise.resolve(kit.deliver(doc, 'Stores Issue Voucher ' + kit.fileSafe(s.number) + ' - ' + kit.fileSafe(s.department || '') + '.pdf', 'open'));
     } catch (e) { console.error(e); ui.toast('Could not create the voucher: ' + e.message, 'error'); }
   }
@@ -559,7 +559,7 @@
 
   Proc.page({
     id: 'issues', title: 'Requisitions', icon: 'clipboard', section: 'Workflow', order: 20,
-    count: () => store.filter('stockIssues', s => s.status === 'Requested' || s.status === 'Approved').length,
+    count: () => store.filter('stockIssues', s => C.genIssue(s) && s.status === 'Requested' || s.status === 'Approved').length,
     render(el, params) {
       C.css('css-sissues', CSS);
       if (params[0] === 'new') return renderNew(el);
