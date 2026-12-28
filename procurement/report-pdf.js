@@ -261,12 +261,14 @@
 
   function render(el, o) {
     o = o || {};
-    const cat = Proc.reportPdf.catalog;
+    // o.only picks a store's own catalogue (e.g. the Maintenance store); the general page leaves those out.
+    const cat = Proc.reportPdf.catalog.filter(o.only || (r => !r.own));
     if (!state.from) { const r = PRESETS[0].range(); state.from = r[0]; state.to = r[1]; }
     if (!state.asAt) state.asAt = today();
     const q = Proc.router.parse().query || {};
     if (q.r && cat.some(r => r.id === q.r)) state.selected = q.r;
-    if (!state.selected && cat.length) state.selected = cat[0].id;
+    if (!cat.some(r => r.id === state.selected)) state.selected = cat.length ? cat[0].id : null;
+    state.pack = state.pack.filter(id => cat.some(r => r.id === id));
     const groups = []; cat.forEach(r => { if (groups.indexOf(r.group) < 0) groups.push(r.group); });
     const pr = prefs();
     el.innerHTML = '<style>' +

@@ -43,7 +43,7 @@
         chart: Object.keys(byCat).map(k => ({ label: k, value: util.sum(byCat[k], r => r.value) })).sort((a, b) => b.value - a.value) };
     },
     movement(f, t) {
-      const moves = store.list('stockMoves');
+      const moves = C.genMoves();
       const by = util.groupBy(moves, m => m.itemId);
       const rows = C.items().map(i => {
         const ms = by[i.id] || [];
@@ -59,7 +59,7 @@
         rows, totals: { closingValue: util.sum(rows, r => r.closingValue) }, note: 'Quantities from the bin cards (stock movements) for ' + util.date(f) + ' – ' + util.date(t) + '. Closing value at current average cost.' };
     },
     consumption(f, t) {
-      const iss = store.list('stockMoves').filter(m => m.type === 'Issue' && inPeriod(m.date, f, t));
+      const iss = C.genMoves().filter(m => m.type === 'Issue' && inPeriod(m.date, f, t));
       const by = util.groupBy(iss, m => m.department || 'Unspecified');
       const rows = Object.keys(by).map(d => {
         const ms = by[d]; const byItem = util.groupBy(ms, m => m.itemName);

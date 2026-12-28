@@ -17,7 +17,7 @@
     '.cnt-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid var(--border)}.cnt-bar .grow{flex:1}.cnt-bar .inv-scan svg{position:absolute;left:9px;top:9px;color:var(--text-3)}.cnt-bar input[data-scan]:focus{outline:none;border-style:solid;border-color:var(--primary);box-shadow:0 0 0 3px var(--focus)}';
   function css() { if (!document.getElementById('css-counts')) document.head.insertAdjacentHTML('beforeend', '<style id="css-counts">' + CSS + '</style>'); }
 
-  const countable = () => store.list('stockItems').filter(i => i.status !== 'Inactive');
+  const countable = () => store.list('stockItems').filter(i => i.status !== 'Inactive' && !i.maintenance);
   function lineStats(c) {
     const lines = c.lines || [];
     const counted = lines.filter(l => l.countedQty !== '' && l.countedQty !== null && l.countedQty !== undefined);

@@ -61,6 +61,7 @@ const SITE = [
 "stores/pages/issues.js",
 "stores/pages/migrate.js",
 "stores/pages/pdfreports.js",
+"stores/pages/maintenance.js",
 "stores/pages/reports.js",
 "view-only.js"
 ];

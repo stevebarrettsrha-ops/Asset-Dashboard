@@ -13,7 +13,7 @@
   const opt = {
     category: () => Array.from(new Set(C.items().map(i => i.category || 'General'))).sort().map(c => [c, c]),
     location: () => Array.from(new Set(C.items().map(i => i.location).filter(Boolean))).sort().map(c => [c, c]),
-    department: () => Array.from(new Set(store.list('stockIssues').map(s => s.department).concat(store.list('stockMoves').map(m => m.department)).filter(Boolean))).sort().map(d => [d, d]),
+    department: () => Array.from(new Set(store.list('stockIssues').filter(C.genIssue).map(s => s.department).concat(C.genMoves().map(m => m.department)).filter(Boolean))).sort().map(d => [d, d]),
     supplier: () => store.list('suppliers').filter(s => s.status !== 'Inactive').map(s => [s.id, s.name]).sort((a, b) => String(a[1]).localeCompare(String(b[1]))),
     item: () => C.items().slice().sort((a, b) => a.name.localeCompare(b.name)).map(i => [i.id, i.code + ' · ' + i.name]),
     sivStatus: () => ['Requested', 'Approved', 'Issued', 'Part issued', 'Rejected', 'Cancelled'].map(s => [s, s])
@@ -36,7 +36,7 @@
     return { title, note: r.note, columns: cols.map(c => ({ label: c.label, type: type(c) })), rows, totals: tk.length && rows.length ? [cols.map((c, i) => (i === 0 ? 'Total' : r.totals[c.key] !== undefined ? r.totals[c.key] : ''))] : null };
   }
   const itemOf = id => store.get('stockItems', id) || {};
-  const moves = () => store.list('stockMoves');
+  const moves = () => C.genMoves();
   const issuesIn = p => moves().filter(m => m.type === 'Issue' && inP(m.date, p));
   const receiptsIn = p => moves().filter(m => m.type === 'Receipt' && inP(m.date, p));
   const grnsIn = p => store.list('deliveries').filter(d => !d.voided && inP(d.date, p));
@@ -54,7 +54,7 @@
       desc: 'One report for the month: stock value, goods received, issues by department, items to reorder and expiry alerts.',
       build(p) {
         const rec = receiptsIn(p), iss = issuesIn(p), grns = grnsIn(p);
-        const sivs = store.list('stockIssues').filter(s => (s.status === 'Issued' || s.status === 'Part issued') && inP(String(s.issuedAt || s.date).slice(0, 10), p));
+        const sivs = store.list('stockIssues').filter(s => C.genIssue(s) && (s.status === 'Issued' || s.status === 'Part issued') && inP(String(s.issuedAt || s.date).slice(0, 10), p));
         const items = C.items(), stockVal = util.sum(items, i => util.num(i.value));
         const recVal = util.sum(rec, m => abs(m.value)), issVal = util.sum(iss, m => abs(m.value));
         const reorder = C.reorderRows().filter(r => !r.covered), exp = C.expiring(90);
@@ -309,7 +309,7 @@
       id: 'sivs', group: 'Issues to departments', title: 'Issue Voucher Register', icon: 'receipt', period: true, filters: [F.department, F.sivStatus],
       desc: 'Every stores issue voucher (department requisition) in the period: requested, approved and issued.',
       build(p) {
-        const list = store.list('stockIssues').filter(s => inP(s.date, p) && (!p.filters.department || s.department === p.filters.department) && (!p.filters.status || s.status === p.filters.status)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+        const list = store.list('stockIssues').filter(s => C.genIssue(s) && inP(s.date, p) && (!p.filters.department || s.department === p.filters.department) && (!p.filters.status || s.status === p.filters.status)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
         const val = s => util.round2(util.sum(s.lines || [], l => util.num(l.qtyIssued) * util.num(itemOf(l.itemId).avgCost)));
         const byStatus = util.groupBy(list, s => s.status);
         const turn = list.filter(s => s.issuedAt).map(s => util.daysBetween(s.date, String(s.issuedAt).slice(0, 10))).filter(d => d >= 0);
