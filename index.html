@@ -31675,11 +31675,41 @@
         }
 
         // Print disposal records
+        // Print Records asks for the report date first (today unless changed), then prints with it.
         function printDisposalRecords() {
             if (disposalRecords.length === 0) {
                 alert('No disposal records to print.');
                 return;
             }
+            const pad = function(n) { return (n < 10 ? '0' : '') + n; };
+            const t = new Date(), today = t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate());
+            const old = document.getElementById('bosReportDateDlg'); if (old) old.remove();
+            const dlg = document.createElement('div');
+            dlg.id = 'bosReportDateDlg';
+            dlg.style.cssText = 'position:fixed;inset:0;z-index:100050;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px;';
+            dlg.innerHTML = '<div role="dialog" aria-modal="true" aria-labelledby="bosRdT" style="background:var(--card-bg,#fff);color:var(--text-primary,#1f2937);border-radius:12px;padding:20px 22px;width:min(380px,100%);box-shadow:0 20px 50px rgba(0,0,0,.3);font-family:inherit;">' +
+                '<h3 id="bosRdT" style="margin:0 0 6px;font-size:1.05rem;">Print Board of Survey records</h3>' +
+                '<p style="margin:0 0 14px;font-size:.85rem;color:var(--text-secondary,#6b7280);">Choose the date to show on the report.</p>' +
+                '<label for="bosReportDateInput" style="display:block;font-weight:600;font-size:.85rem;margin-bottom:6px;">Report date</label>' +
+                '<input type="date" id="bosReportDateInput" value="' + today + '" style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--border-color,#d1d5db);font:inherit;box-sizing:border-box;">' +
+                '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px;">' +
+                    '<button type="button" data-x style="padding:8px 14px;border-radius:8px;border:1px solid var(--border-color,#d1d5db);background:transparent;color:inherit;cursor:pointer;">Cancel</button>' +
+                    '<button type="button" data-ok style="padding:8px 16px;border-radius:8px;border:none;background:linear-gradient(135deg,#9b59b6,#8e44ad);color:#fff;font-weight:600;cursor:pointer;">&#128424;&#65039; Print</button>' +
+                '</div></div>';
+            document.body.appendChild(dlg);
+            const input = dlg.querySelector('#bosReportDateInput');
+            const close = function() { dlg.remove(); };
+            dlg.addEventListener('click', function(e) { if (e.target === dlg) close(); });
+            dlg.querySelector('[data-x]').addEventListener('click', close);
+            const go = function() { const v = input.value || today; close(); printDisposalRecordsOn(v); };
+            dlg.querySelector('[data-ok]').addEventListener('click', go);
+            dlg.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); go(); } else if (e.key === 'Escape') close(); });
+            setTimeout(function() { input.focus(); }, 0);
+        }
+
+        function printDisposalRecordsOn(reportDate) {
+            const _rd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(reportDate || '');
+            const reportDateText = _rd ? new Date(+_rd[1], +_rd[2] - 1, +_rd[3]).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : String(reportDate || '');
 
             // Calculate statistics
             const totalDisposed = disposalRecords.length;
@@ -31880,7 +31910,7 @@
                         <h1>BOARD OF SURVEY</h1>
                         <h2>Disposal of Obsolete and Damaged Assets</h2>
                         <h2>May Pen Hospital</h2>
-                        <p>Generated on: ${new Date().toLocaleString()}</p>
+                        <p style="font-size: 12px; color: #333; font-weight: bold;">Report Date: ${escapeHtml(reportDateText)}</p>
                     </div>
 
                     <div class="summary">
@@ -31962,7 +31992,7 @@
                         </div>
                         <div class="footer-note">
                             <p>Board of Survey Report - May Pen Hospital</p>
-                            <p>This is a computer-generated document.</p>
+                            <p>This is a computer-generated document. Printed ${new Date().toLocaleString()}.</p>
                         </div>
                     </div>
 
